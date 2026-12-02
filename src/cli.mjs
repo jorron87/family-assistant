@@ -72,7 +72,20 @@ const leaseHelp = command => ({
   completion:'Help is read-only and is not a lease, report, review or coverage receipt.'
 });
 
-const commandHelp = command => command==='run'?runHelp():command==='source-item'?sourceItemHelp():command==='mark-reviewed'?reviewHelp():command==='intake'?intakeHelp():['begin-run','renew-run','end-run'].includes(command)?leaseHelp(command):null;
+const profileReviewHelp = () => ({
+  usage:'node src/cli.mjs profile-review RAW_ID FILE',
+  profileReviewSaved:false,
+  input:'Two arguments: the actual imported rawId, then a UTF-8 JSON file. FILE=- reads actual stdin. A rawId alone is not a review payload.',
+  example:{facts:[],note:'Describe the actual assessment of this completely read source against the current household profile.'},
+  semantics:'An empty facts array means the actually reviewed source adds no durable profile facts. It is not permission to skip reading or erase existing household choices.',
+  lifecycle:'A local argument error is repairable: save the assessment file and repeat with RAW_ID FILE under the same owned lease. Save the real run report and release only your own lease in finally.'
+});
+const commandHelp = command => command==='run'?runHelp():command==='source-item'?sourceItemHelp():command==='mark-reviewed'?reviewHelp():command==='intake'?intakeHelp():command==='profile-review'?profileReviewHelp():['begin-run','renew-run','end-run'].includes(command)?leaseHelp(command):null;
+function profileReviewInput(args) {
+  const usage='Bruk: node src/cli.mjs profile-review RAW_ID FILE. Lagre vurderingen i en UTF-8 JSON-fil; se help profile-review. Rett argumentene og fortsett under samme egen lease.';
+  if(args.length!==2||!args[0])throw Error(usage);
+  try{return json(args[1]);}catch(error){throw Error(error.message+' '+usage);}
+}
 function reviewInput(args) {
   if(args.length!==1)throw Error('Bruk: node src/cli.mjs mark-reviewed FILE. Ett UTF-8 JSON-dokument; source/surface/externalId/rawId/relevance ligger i filen. FILE=- krever faktisk stdin. Se help mark-reviewed.');
   try{return json(args[0]);}catch(error){throw Error(error.message+' Bruk en UTF-8 JSON-fil og se node src/cli.mjs help mark-reviewed; - leser bare faktisk stdin.');}
@@ -336,7 +349,7 @@ async function execute(command, args, flags) {
     case "document-check": result = await request(`/api/documents/${createHash("sha256").update(readFileSync(args[0])).digest("hex")}`); break;
     case "document-review": result = await request(`/api/raw/${args[0]}/attachments/${args[1]}/review`, "POST", json(args[2])); break;
     case "profile-fact": result = await request("/api/profile/facts", "POST", json(args[0])); break;
-    case "profile-review": result = await request(`/api/raw/${args[0]}/profile-review`, "POST", json(args[1])); break;
+    case "profile-review": result = await request(`/api/raw/${args[0]}/profile-review`, "POST", profileReviewInput(args)); break;
     case "review-queue": result = slimReviewQueue(await request("/api/review-queue"), { full: flags.has('--full') }); break;
     case "completion": result = slimCompletion(await request("/api/completion"), { history: flags.has('--history'), full: flags.has('--full') }); break;
     case "raw": result = (await request("/api/state")).rawItems; break;

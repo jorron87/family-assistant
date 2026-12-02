@@ -1,6 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {spawnSync} from 'node:child_process';
 import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createServer} from 'node:http';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+test('profile review help is offline and missing assessment cannot write or strand the command contract',async()=>{
+ const requests=[];const server=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;requests.push({url:req.url,body:JSON.parse(body)});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({reviewed:true}));});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const cli=promisify(execFile),env={...process.env,FAMILIEN_API:'http://127.0.0.1:'+server.address().port},dir=mkdtempSync(join(tmpdir(),'family-profile-help-'));
+ try{
+  for(const args of [['profile-review','--help'],['help','profile-review'],['profile-review','example-raw','--help']]){const h=JSON.parse((await cli(process.execPath,['src/cli.mjs',...args],{env,windowsHide:true})).stdout);assert.match(h.usage,/RAW_ID FILE/);assert.equal(h.profileReviewSaved,false);assert.equal(h.commands,undefined);assert.match(h.lifecycle,/same owned lease/);}
+  const batch=JSON.parse((await cli(process.execPath,['src/cli.mjs','batch',JSON.stringify([{cmd:'profile-review',args:['--help']}])],{env,windowsHide:true})).stdout);assert.equal(batch.results[0].result.profileReviewSaved,false);
+  for(const args of [[],['example-raw'],['example-raw','missing.json'],['example-raw','-','{}']])await assert.rejects(cli(process.execPath,['src/cli.mjs','profile-review',...args],{env,windowsHide:true}),e=>/RAW_ID FILE/.test(e.stderr)&&/help profile-review/.test(e.stderr));
+  assert.equal(requests.length,0);
+  const body={facts:[],note:'Read synthetic notice; no durable profile changes.'},file=join(dir,'assessment.json');writeFileSync(file,'\uFEFF'+JSON.stringify(body));
+  const saved=JSON.parse((await cli(process.execPath,['src/cli.mjs','profile-review','example-raw',file],{env,windowsHide:true})).stdout);assert.equal(saved.reviewed,true);assert.deepEqual(requests,[{url:'/api/raw/example-raw/profile-review',body}]);
+ }finally{rmSync(dir,{recursive:true,force:true});await new Promise(resolve=>server.close(resolve));}
+});
 test('CLI help succeeds offline and advertises installed shopping interfaces to unattended agents',()=>{
  for(const args of [['--help'],['help'],[]]){const r=spawnSync(process.execPath,['src/cli.mjs',...args],{encoding:'utf8',windowsHide:true,env:{...process.env,FAMILIEN_API:'http://127.0.0.1:1'}});assert.equal(r.status,0,r.stderr);const h=JSON.parse(r.stdout);for(const command of ['shopping-agent-context','shopping-agent-guide','shopping-catalog','shopping-catalog-review','shopping-sesum-register','next','begin-run','run'])assert.ok(h.commands.includes(command),command);assert.ok(h.shoppingCommands.length>20);assert.match(h.shoppingStart,/commands are installed/);}
 });
