@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,utimesSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {shoppingStore} from '../src/shopping.mjs';
@@ -17,7 +17,10 @@ function setup(t,{donorStore='KIWI'}={}) {
   const p={productKey:`kassal:${donorStore}:71`,source:'kassal',store:donorStore,id:'71',name:'Test whole beans 500g',ean:'1234567890123',brand:'Test',ingredients:'Whole roasted coffee beans',description:'Plain beans',sourceUrl:'https://example.test/beans',canonicalPackAmount:.5,unit:'kg',packEvidence:'Read 500g on the original package',rawPack:{weight:500,weightUnit:'g'},nutrition:null};
   p.metadataFingerprint=productMetadataFingerprint(p);
   const data={schemaVersion:1,createdAt:NOW,updatedAt:NOW,groups:[g],products:[p],memberships:[{groupId:g.id,productKey:p.productKey,status:'approved',equivalenceEvidence:'Same whole beans and use',qualityEvidence:'Actual label read',reviewedFingerprint:p.metadataFingerprint,reviewedGroupFingerprint:groupMetadataFingerprint(g),reviewedAt:'2026-11-09T10:00:00Z',sourceReceipts:[{url:p.sourceUrl,observedAt:'2026-11-09T10:00:00Z',evidence:'Original label and package read'}]}],prices:[{productKey:p.productKey,grossPackPrice:30,receiptAt:'2026-11-09T11:00:00Z',availabilityScope:'chain',sourceUrl:p.sourceUrl}]};
-  const write=()=>writeFileSync(file,JSON.stringify(data));write();
+  // The library caches by file stamp. Same-size receipt edits can otherwise
+  // share a timestamp on Windows, leaving the fixture's previous snapshot live.
+  let writes=0;
+  const write=()=>{writeFileSync(file,JSON.stringify(data));const stamp=new Date(Date.parse(NOW)+1000*++writes);utimesSync(file,stamp,stamp);};write();
   const clock={at:NOW},state={},provider=libraryPriceProvider(file,{now:()=>new Date(clock.at)}),shop=shoppingStore(state,{save(){},now:()=>new Date(clock.at),libraryPrices:provider});
   shop.settings({monitoringEnabled:true,stores:[{id:'kiwi',name:'KIWI',chainCode:'KIWI',url:'https://example.test/kiwi',minSavings:0},{id:'extra',name:'Extra',chainCode:'COOP_EXTRA',url:'https://example.test/extra',minSavings:0}]});
   const w=shop.watch({name:'Whole coffee beans',unit:'kg',storage:'pantry',purchaseAmount:10,targetPrice:50});
