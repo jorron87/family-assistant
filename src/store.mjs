@@ -1682,10 +1682,11 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
   }
 
   function snapshot() { const { collector, activityFeed, shopping, ...rest } = state; return structuredClone({...rest,events:Object.fromEntries(currentEvents().map(event=>[event.id,event]))}); }
-  function runHistory(before = null) {
+  function runHistory(before = null, limit = 30) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 30) throw Error('Run history limit must be an integer from 1 to 30.');
     const files = readdirSync(runDir).filter((file) => file.endsWith(".enc") && (!before || file < before)).sort().reverse();
-    const page = files.slice(0, 30);
-    return { runs:page.map((file) => JSON.parse(decrypt(readFileSync(join(runDir, file)), key).toString("utf8"))), nextCursor: files.length > 30 ? page.at(-1) : null };
+    const page = files.slice(0, limit);
+    return { runs:page.map((file) => JSON.parse(decrypt(readFileSync(join(runDir, file)), key).toString("utf8"))), nextCursor: files.length > limit ? page.at(-1) : null };
   }
   if (currentEvents().some((event) => event.fingerprint !== eventFingerprint(event))) {
     for (const event of currentEvents()) event.fingerprint = eventFingerprint(event);

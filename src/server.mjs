@@ -515,7 +515,7 @@ async function handle(req, res) {
     if (method === "GET" && path === "/api/profile") return send(res, 200, store.profile());
     if (method === "POST" && path === "/api/profile/edit") return send(res, 200, store.editProfile(await json(req)));
     if (method === "GET" && path === "/api/runs") return send(res, 200, store.snapshot().runs);
-    if (method === "GET" && path === "/api/run-history") return send(res, 200, store.runHistory(new URL(req.url, `http://${host}:${port}`).searchParams.get("before")));
+    if (method === "GET" && path === "/api/run-history") {const q=new URL(req.url, `http://${host}:${port}`).searchParams;return send(res, 200, store.runHistory(q.get('before'),Number(q.get('limit')??30)));}
     if (method === "GET" && path === "/api/profile-queue") return send(res, 200, store.completionReport().profileReviews);
     if (method === "POST" && path === "/api/profile/facts") return send(res, 200, store.profileFact(await json(req)));
     if (method === "GET" && path === "/api/review-queue") return send(res, 200, store.reviewQueue());

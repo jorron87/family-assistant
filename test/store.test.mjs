@@ -639,6 +639,10 @@ test("encrypted run history remains available through bounded pages", () => fixt
   assert.equal(first.runs.length, 30);
   assert.equal(second.runs.length, 1);
   assert.equal(new Set([...first.runs, ...second.runs].map((run) => run.id)).size, 31);
+  const small=store.runHistory(null,2),next=store.runHistory(small.nextCursor,2);
+  assert.deepEqual(small.runs.map(r=>r.id),first.runs.slice(0,2).map(r=>r.id));
+  assert.deepEqual(next.runs.map(r=>r.id),first.runs.slice(2,4).map(r=>r.id));
+  for(const limit of [0,31,1.5,NaN])assert.throws(()=>store.runHistory(null,limit),/integer from 1 to 30/);
 }));
 
 test('native source IDs reuse the same raw item and review across formatting variants without title guessing',()=>fixture(dir=>{

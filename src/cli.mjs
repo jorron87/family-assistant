@@ -12,7 +12,7 @@ import {agentManifest,agentContextPages,agentContextSummary} from './shopping-ag
 
 const base = process.env.FAMILIEN_API ?? "http://127.0.0.1:4318";
 const rawArgs = process.argv.slice(2);
-const valueOptions=new Set(['--source','--type','--id']);
+const valueOptions=new Set(['--source','--type','--id','--limit','--before']);
 const flags = new Set(rawArgs.filter((arg) => /^--[a-z-]+$/.test(arg)));
 const [command, ...args] = rawArgs.filter((arg) => !/^--[a-z-]+$/.test(arg)||valueOptions.has(arg));
 const json = (arg) => readJsonArg(arg);
@@ -80,7 +80,7 @@ const profileReviewHelp = () => ({
   semantics:'An empty facts array means the actually reviewed source adds no durable profile facts. It is not permission to skip reading or erase existing household choices.',
   lifecycle:'A local argument error is repairable: save the assessment file and repeat with RAW_ID FILE under the same owned lease. Save the real run report and release only your own lease in finally.'
 });
-const commandHelp = command => command==='run'?runHelp():command==='source-item'?sourceItemHelp():command==='mark-reviewed'?reviewHelp():command==='intake'?intakeHelp():command==='profile-review'?profileReviewHelp():['begin-run','renew-run','end-run'].includes(command)?leaseHelp(command):null;
+const commandHelp = command => command==='runs'?{usage:'node src/cli.mjs runs --limit N [--before CURSOR]',readOnly:true,limit:'Integer from 1 to 30. Returns runs and nextCursor; reuse that opaque cursor for an older page.',note:'Prefer a small page for operations. Unqualified runs retains the legacy complete response. History is not current source coverage.'}:command==='run'?runHelp():command==='source-item'?sourceItemHelp():command==='mark-reviewed'?reviewHelp():command==='intake'?intakeHelp():command==='profile-review'?profileReviewHelp():['begin-run','renew-run','end-run'].includes(command)?leaseHelp(command):null;
 function profileReviewInput(args) {
   const usage='Bruk: node src/cli.mjs profile-review RAW_ID FILE. Lagre vurderingen i en UTF-8 JSON-fil; se help profile-review. Rett argumentene og fortsett under samme egen lease.';
   if(args.length!==2||!args[0])throw Error(usage);
@@ -302,7 +302,14 @@ async function execute(command, args, flags) {
     case "waste-refresh": result = await request('/api/waste/refresh','POST',{force:flags.has('--force')}); break;
     case "status": result = await request("/api/state"); break;
     case "profile": result = slimProfile(await request("/api/profile"), { full: flags.has('--full') }); break;
-    case "runs": result = await request("/api/runs"); break;
+    case "runs": {
+      if(option('--limit')!==null||option('--before')!==null){
+        const limit=Number(option('--limit')??5);if(!Number.isInteger(limit)||limit<1||limit>30||args.length)throw Error('Bruk runs --limit N [--before CURSOR], N fra 1 til 30.');
+        const q=new URLSearchParams({limit:String(limit)});if(option('--before'))q.set('before',option('--before'));
+        result=await request('/api/run-history?'+q);
+      }else result=await request('/api/runs');
+      break;
+    }
     case "collector-status": result = await request("/api/collector/status"); break;
     case 'collected-list': result = await request(`/api/collector/list?source=${encodeURIComponent(args[0])}&surface=${encodeURIComponent(args[1]??'')}`); break;
     case "change-completion": result = await request('/api/change-completion'); break;
