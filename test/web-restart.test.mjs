@@ -3,10 +3,25 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,cpSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createStore} from '../src/store.mjs';
+
+test('a corrupt catalogue journal cannot crash the dashboard background timer or publish partial collection state',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'familien-collection-error-')),configs=join(dir,'config');cpSync('test/config',configs,{recursive:true});
+ writeFileSync(join(configs,'shopping-assortment.json'),JSON.stringify({enabled:true,collectionEnabled:true,familySource:'sesum',reviewedPriceRefreshEnabled:true}));
+ createStore(dir);writeFileSync(join(dir,'assortment-collection.transactions.enc.jsonl'),'unfinished-transaction');
+ const child=spawn(process.execPath,['src/server.mjs'],{env:{...process.env,FAMILIEN_PORT:'14356',FAMILIEN_DATA_DIR:dir,FAMILIEN_CONFIG_DIR:configs,FAMILIEN_NO_DISPATCH:'',FAMILIEN_NO_FEED:'1'},stdio:'ignore'}),exited=new Promise(resolve=>child.once('exit',resolve));
+ t.after(async()=>{if(child.exitCode===null){child.kill();await exited;}rmSync(dir,{recursive:true,force:true});});
+ const base='http://127.0.0.1:14356';let ready=false;
+ for(let i=0;i<100;i++){try{if((await fetch(base+'/health')).ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
+ assert.equal(ready,true);await new Promise(resolve=>setTimeout(resolve,11000));
+ assert.equal(child.exitCode,null,'two background polls must not terminate the server');
+ assert.equal((await fetch(base+'/health')).status,200);assert.equal((await fetch(base+'/api/state?view=dashboard')).status,200);
+ const failed=await fetch(base+'/api/shopping/assortment/status');assert.equal(failed.ok,false,'corrupt/incomplete collection must never look complete');
+ assert.match(await failed.text(),/Incomplete/);assert.equal((await fetch(base+'/health')).status,200);
+});
 
 test('graceful web restart preserves active ingestion and family edits',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'familien-restart-'));

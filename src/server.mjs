@@ -607,7 +607,7 @@ if (!process.env.FAMILIEN_NO_DISPATCH) setInterval(()=>{
 },60000).unref();
 const mobileHandle=phoneHandler({finance,odaCart,productImages,oda,store,root,send,body,json,onQueued:dispatchTick,weather,sessionMaintenance});
 setInterval(dispatchTick,5000).unref();
-setInterval(()=>{if(!restarting&&!process.env.FAMILIEN_NO_DISPATCH&&assortmentConfig.collectionEnabled&&(assortmentConfig.familySource==='sesum'||readConfig('collector.json').dispatch?.enabled===true))trackHostWork('assortment-collection',()=>{assortmentCollection.refreshSelected(()=>store.shopping.taxonomyBootstrapPlan().watchLinks.flatMap(l=>l.categoryIds));return assortmentCollection.step();}).catch(()=>{});},5000).unref();
+setInterval(()=>{if(!restarting&&!process.env.FAMILIEN_NO_DISPATCH&&assortmentConfig.collectionEnabled&&(assortmentConfig.familySource==='sesum'||readConfig('collector.json').dispatch?.enabled===true))Promise.resolve().then(()=>trackHostWork('assortment-collection',()=>{assortmentCollection.refreshSelected(()=>store.shopping.taxonomyBootstrapPlan().watchLinks.flatMap(l=>l.categoryIds));return assortmentCollection.step();})).catch(()=>{});},5000).unref();
 // Aktivitetskilder hentes direkte over HTTP med jevne mellomrom (kildene har egne intervaller i config/activity-feeds.json).
 if(!process.env.FAMILIEN_NO_DISPATCH&&!process.env.FAMILIEN_NO_FEED){setInterval(()=>feedRunner.run().catch(()=>{}),20*60000).unref();setTimeout(()=>feedRunner.run().catch(()=>{}),90000).unref();}
 if(!process.env.FAMILIEN_NO_DISPATCH){setInterval(()=>{if(!restarting)trackHostWork('resource-maintenance',()=>resources.tick()).catch(()=>{});},15000).unref();}

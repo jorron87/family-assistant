@@ -2,6 +2,8 @@
 
 Ved driftskontroll: bruk `runs --limit 3` for de siste faktiske kjøringene. Svaret har `runs` og `nextCursor`; hent bare nødvendig eldre side med `runs --limit 3 --before CURSOR`. Grensen er 1–30, og bare den valgte siden dekrypteres. `runs` uten argumenter beholder sitt eldre komplette svar; bruk den ikke som rutinemessig oppstart.
 
+Sortimentsinnhentingens krypterte transaksjonslogg leses trinnvis og får et atomisk kontrollpunkt ved 16 MB. Den tidligere loggen beholdes kryptert ved siden av kontrollpunktet; disse lokale filene skal aldri i Git. En ufullstendig eller ugyldig logg holdes som feil til filgrunnlaget endres. Den gir ingen delvis fullføringskvittering og skal ikke avslutte dashboardet via bakgrunnstimeren.
+
 Les AGENTS.md og docs/setup.md før bruk. Alle lokale konfigurasjoner tilhører den nye familien. Eksempler er syntetiske; opprett aldri ekte hendelser fra eksempeldatoer.
 
 `source-item SOURCE EXTERNAL_ID` og `source-items FIL` viser arkiv-ID-er, dokumentkvitteringer og listeutdrag, ikke hele dagens kildeinnhold. Hvert svar har `reading.contentRead:false`. Når innsamlet innhold finnes, peker `reading.current.command` og `args` på den faktiske native ID-en for `collected`, med gjeldende endringstoken; ellers er `current:null`, uten løfte om at kilden er lest. Les hele det aktuelle innholdet før vurdering og `mark-reviewed`. Oppslag, tidligere råkort eller en tom arbeidsliste er ingen ny lesekvittering eller sluttrapport.

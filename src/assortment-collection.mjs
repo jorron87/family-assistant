@@ -1,9 +1,10 @@
 import {randomUUID,createHash} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,appendFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,appendFileSync,writeFileSync,renameSync,statSync,openSync,closeSync,fsyncSync} from 'node:fs';
 import {join} from 'node:path';
 import {encrypt,decrypt,loadKey} from './crypto.mjs';
 import {assortmentConfig} from './shopping-assortment.mjs';
 import {productResult,sesumUrl} from './shopping-sesum.mjs';
+import {journalLines} from './journal-lines.mjs';
 
 const hash=v=>createHash('sha256').update(v).digest('hex'),unique=a=>[...new Set(a)];
 const terminal=job=>job?.status==='complete'||job?.status==='unavailable';
@@ -36,12 +37,24 @@ export function kassalNextPage(result,page){
 }
 
 /** Durable, bounded code-only enumeration; never starts an agent or a cart. */
-export function createAssortmentCollection({dataDir,config={},kassal,receiveSesum,receiveKassal,receiveCategories=()=>{},receiveUnavailable=()=>{},reuseSesum=()=>[],categoryIsLeaf=()=>false,now=()=>new Date(),encryptionKey}={}){
+export function createAssortmentCollection({dataDir,config={},kassal,receiveSesum,receiveKassal,receiveCategories=()=>{},receiveUnavailable=()=>{},reuseSesum=()=>[],categoryIsLeaf=()=>false,now=()=>new Date(),encryptionKey,checkpointBytes=16*1024*1024}={}){
  config=assortmentConfig(config);const file=join(dataDir,'assortment-collection.json.enc'),journal=join(dataDir,'assortment-collection.transactions.enc.jsonl'),dirtyJobs=new Set();let state,key=encryptionKey,busy=false,lastSavedJobIds;
- const clock=()=>new Date(now()).getTime();
+ const clock=()=>new Date(now()).getTime();let loadFailure;
+ const stamp=()=>[file,journal].map(p=>{try{const s=statSync(p);return s.size+':'+s.mtimeMs;}catch(e){if(e.code==='ENOENT')return '';throw e;}}).join('|');
+ function checkpoint(){
+  if(!existsSync(journal)||statSync(journal).size<checkpointBytes)return;
+  const temp=file+'.'+randomUUID()+'.tmp',fd=openSync(temp,'wx');
+  try{writeFileSync(fd,encrypt(Buffer.from(JSON.stringify(state)),key));fsyncSync(fd);}finally{closeSync(fd);}
+  // Snapshot first: replay of the retained old journal is idempotent if the
+  // process stops before the rename. Keep the original encrypted records.
+  renameSync(temp,file);renameSync(journal,journal+'.checkpoint-'+state.revision+'-'+randomUUID()+'.bak');
+ }
  function load(){
+  if(!state&&loadFailure?.stamp===stamp())throw loadFailure.error;
+  try{
   if(state)return;key??=loadKey(dataDir);state=existsSync(file)?JSON.parse(decrypt(readFileSync(file),key)): {version:1,runId:null,sesum:{jobs:{}},kassal:{page:1,pages:{},complete:false},history:[],revision:0};if(state.version!==1)throw Error('Unknown assortment collection version.');state.revision??=0;
-  if(existsSync(journal)){const bytes=readFileSync(journal,'utf8');if(bytes&&!bytes.endsWith('\n'))throw Error('Incomplete catalogue collection transaction; preserve for recovery.');for(const line of bytes.split('\n'))if(line){const patch=JSON.parse(decrypt(Buffer.from(line,'base64'),key));if(patch.revision<=state.revision)continue;if(patch.revision!==state.revision+1)throw Error('Catalogue collection transaction gap.');if(patch.meta.runId!==state.runId)state.sesum={jobs:{}};const meta={...patch.meta};if(meta.bootstrap&&!Object.hasOwn(meta.bootstrap,'jobIds'))meta.bootstrap={...state.bootstrap,...meta.bootstrap};Object.assign(state,meta);state.kassal=patch.kassal;state.history=patch.history;state.sesum.pauseUntil=patch.pauseUntil;state.sesum.failureStreak=patch.failureStreak??0;Object.assign(state.sesum.jobs,patch.jobs);state.revision=patch.revision;}}
+  if(existsSync(journal)){for(const line of journalLines(journal))if(line){const patch=JSON.parse(decrypt(Buffer.from(line,'base64'),key));if(patch.revision<=state.revision)continue;if(patch.revision!==state.revision+1)throw Error('Catalogue collection transaction gap.');if(patch.meta.runId!==state.runId)state.sesum={jobs:{}};const meta={...patch.meta};if(meta.bootstrap&&!Object.hasOwn(meta.bootstrap,'jobIds'))meta.bootstrap={...state.bootstrap,...meta.bootstrap};Object.assign(state,meta);state.kassal=patch.kassal;state.history=patch.history;state.sesum.pauseUntil=patch.pauseUntil;state.sesum.failureStreak=patch.failureStreak??0;Object.assign(state.sesum.jobs,patch.jobs);state.revision=patch.revision;}}
+  checkpoint();
   lastSavedJobIds=state.bootstrap?.jobIds;
   if(state.planVersion!==4){
    state.planVersion=4;const changed=[];
@@ -52,13 +65,14 @@ export function createAssortmentCollection({dataDir,config={},kassal,receiveSesu
    }
    if(state.runId)save(...changed);
   }
+  }catch(error){state=undefined;dirtyJobs.clear();loadFailure={stamp:stamp(),error};throw error;}
  }
  function save(...jobs){
   for(const job of jobs)dirtyJobs.add(job.id);
   const {runId,startedAt,paused,validationRemaining,planVersion,bootstrap}=state;
   const compactBootstrap=bootstrap?{...bootstrap,jobIds:bootstrap.jobIds===lastSavedJobIds?undefined:bootstrap.jobIds}:bootstrap;
   const patch={revision:state.revision+1,meta:{runId,startedAt,paused,validationRemaining,planVersion,bootstrap:compactBootstrap},kassal:state.kassal,history:state.history,pauseUntil:state.sesum.pauseUntil??null,failureStreak:state.sesum.failureStreak??0,jobs:Object.fromEntries([...dirtyJobs].map(id=>[id,state.sesum.jobs[id]]))};
-  mkdirSync(dataDir,{recursive:true});appendFileSync(journal,encrypt(Buffer.from(JSON.stringify(patch)),key).toString('base64')+'\n');state.revision++;dirtyJobs.clear();lastSavedJobIds=state.bootstrap?.jobIds;
+  mkdirSync(dataDir,{recursive:true});appendFileSync(journal,encrypt(Buffer.from(JSON.stringify(patch)),key).toString('base64')+'\n');state.revision++;dirtyJobs.clear();lastSavedJobIds=state.bootstrap?.jobIds;checkpoint();
  }
  function catalogueJobUrl(value){const u=new URL(sesumCatalogueUrl(value)),id=u.pathname.match(/^\/kategori\/(\d+)/)?.[1];if(id){if(categoryIsLeaf(id)||u.searchParams.has('side')||u.searchParams.has('page'))u.searchParams.delete('visning');else u.searchParams.set('visning','alle');}u.searchParams.sort();return u.href;}
  function add(kind,url){url=kind==='catalogue'?sesumCatalogueUrl(url):sesumUrl(url,'product');const u=new URL(url),category=u.pathname.match(/^\/kategori\/(\d+)/)?.[1]??'index';if(kind==='catalogue'&&category!=='index'){url=catalogueJobUrl(url);}const identity=kind==='product'?u.pathname.match(/^\/produkt\/(\d+)/)[1]:category+':'+(u.searchParams.get('side')??u.searchParams.get('page')??1),id=hash(kind+identity);if(!state.sesum.jobs[id]){state.sesum.jobs[id]={id,kind,url,...(kind==='catalogue'?{category}:{}),status:'pending',attempts:0};dirtyJobs.add(id);}return state.sesum.jobs[id];}

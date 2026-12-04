@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync,appendFileSync,readdirSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
@@ -202,6 +202,16 @@ test('explicit later source pages omit the first-page full-view parameter to avo
 
 test('unchanged bootstrap membership is not rewritten into every encrypted progress transaction',t=>{
  const f=collectionFixture(t),urls=Array.from({length:500},(_,i)=>'https://www.sesum.no/produkt/'+(i+1)+'-synthetic');f.api.bootstrap({productUrls:urls});const file=join(f.settings.dataDir,'assortment-collection.transactions.enc.jsonl'),before=readFileSync(file).length;for(let i=0;i<100;i++){f.api.pause();f.api.resume();}const growth=readFileSync(file).length-before;assert.ok(growth<300000,'progress transactions must not grow with all 501 selected IDs');const restored=createAssortmentCollection(f.settings);assert.equal(restored.status().bootstrap.jobs,501);assert.equal(restored.work().jobs.length,8);
+});
+
+test('collection checkpoints retain encrypted history and recover snapshot plus newer transactions without losing pause or jobs',t=>{
+ const f=collectionFixture(t,{checkpointBytes:1});f.api.bootstrap({productUrls:['https://www.sesum.no/produkt/1-synthetic']});f.api.pause();
+ const snapshot=join(f.settings.dataDir,'assortment-collection.json.enc'),journal=join(f.settings.dataDir,'assortment-collection.transactions.enc.jsonl');
+ assert.equal(existsSync(snapshot),true);assert.ok(readdirSync(f.settings.dataDir).some(n=>n.includes('.checkpoint-')));assert.equal(existsSync(journal),false);
+ const after=createAssortmentCollection({...f.settings,checkpointBytes:1e9});assert.equal(after.status().paused,true);assert.equal(after.status().bootstrap.jobs,2);after.resume();
+ const final=createAssortmentCollection({...f.settings,checkpointBytes:1e9});assert.equal(final.status().paused,false);assert.equal(final.work().jobs.length,2);
+ appendFileSync(journal,'unfinished');const broken=createAssortmentCollection(f.settings);assert.throws(()=>broken.status(),/Incomplete/);assert.throws(()=>broken.status(),/Incomplete/,'failed replay must never expose a partially loaded state');
+ const bytes=readFileSync(journal);writeFileSync(journal,bytes.subarray(0,bytes.length-'unfinished'.length));assert.equal(broken.status().bootstrap.jobs,2,'a changed recovered journal may be read again');
 });
 
 test('selected listing count drift is reconciled twice, survives restart and never loses discovered products',async t=>{
