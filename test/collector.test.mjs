@@ -279,6 +279,28 @@ test('supplemental revisions ignore object order and nested read counters, but r
   assert.equal(store.reviewQueue().items[0].reason,'changed');
 }));
 
+test('a reviewed closed collector poll can stop weekly checks while real changes still reopen it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  fixture(store => {
+    const externalId = `spond:post:${SPOND_POST}`;
+    const surface = `group-${GROUP}:polls`;
+    const poll = { question: 'Tidspunkt', dueBy: ago(1), expired: true, options: [{ id: 'one', text: 'Tirsdag', votes: [] }] };
+    const item = { id: SPOND_POST, type: 'POLL', groupId: GROUP, timestamp: ago(2), poll };
+    const batch = { source: 'spond', kind: 'supplemental', section: 'polls', groupIds: [GROUP], complete: true, items: [item] };
+    store.collectorIngest(batch);
+    const raw = store.upsertRaw({ source: 'spond', externalId, title: 'Tidspunkt' }).item;
+    const review = { source: 'spond', surface, externalId, rawId: raw.id, reviewPolicy: 'once' };
+    assert.throws(() => store.markReviewed({ ...review, token: 'stale' }), /Kildeversjonen/);
+    const token = normalizeSupplemental(batch)[0].token;
+    assert.equal(store.markReviewed({ ...review, token }).reviewPolicy, 'once');
+    t.mock.timers.tick(8 * 86400000);
+    store.collectorIngest(batch);
+    assert.equal(store.reviewQueue().items.length, 0);
+    store.collectorIngest({ ...batch, items: [{ ...item, poll: { ...poll, question: 'Oppdatert tidspunkt' } }] });
+    assert.equal(store.reviewQueue().items[0].reason, 'changed');
+  });
+});
+
 test('a successful root folder resolves only its old root error and does not cover other groups',()=>fixture(store=>{
   store.collectorIngest({source:'spond',kind:'supplemental-error',section:'files',groupId:GROUP,detail:'Uventet mappeformat'});
   store.collectorIngest({source:'spond',kind:'supplemental-error',section:'files',groupId:GROUP,folderId:SPOND_POST,detail:'HTTP 403'});

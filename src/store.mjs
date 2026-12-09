@@ -935,6 +935,10 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
     const entry = matches[0];
     if (input.rawId && (state.rawItems[input.rawId]?.source !== input.source || state.rawItems[input.rawId]?.externalId !== input.externalId)) throw new Error("Råelementet matcher ikke kilde-ID.");
     if (!input.rawId && (input.relevance !== "irrelevant" || !words(input.reviewNote, 1000))) throw new Error("Irrelevant element krever begrunnelse.");
+    if (input.reviewPolicy !== undefined && !["once", "before-start", "watch"].includes(input.reviewPolicy)) throw Error("Ugyldig reviewPolicy.");
+    if (input.reviewPolicy !== undefined && entry.managedBy === 'collector' && input.token !== entry.changeToken) {
+      throw Error('Kildeversjonen må samsvare ved endring av reviewPolicy.');
+    }
     const post = state.collector.items[entry.externalId];
     if (input.relevanceBasis !== undefined && input.relevanceBasis !== 'post-text') throw Error('Ukjent relevansgrunnlag.');
     if (input.relevanceBasis === 'post-text' && (input.relevance !== 'irrelevant' || entry.source !== 'facebook' ||
@@ -943,6 +947,7 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
       throw Error('Posttekst-grunnlag krever aktuell full Facebook-posttekst, konkret irrelevant-begrunnelse og ingen tilknyttede forslag/funn.');
     entry.reviewedAt = now();
     entry.reviewedListingHash = entry.listingHash;
+    entry.reviewPolicy = input.reviewPolicy ?? entry.reviewPolicy;
     entry.rawId = input.rawId ?? entry.rawId;
     entry.relevance = input.relevance === "irrelevant" ? "irrelevant" : "relevant";
     entry.relevanceBasis = input.relevanceBasis ?? null;
