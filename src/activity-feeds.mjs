@@ -56,10 +56,17 @@ export function nextPageProps(html) {
 
 export function pageSnapshot(html) {
   const lines = cleanText(html);
-  const props = nextPageProps(html);
-  const extra = props ? JSON.stringify(JSON.parse(props),null,2).split('\n').filter(line=>line.trim()) : [];
+  const rawProps = nextPageProps(html);
+  const props = rawProps ? JSON.parse(rawProps) : null;
+  // Request tracing and the club site's own subscription renewal do not
+  // describe activities. Keep the actual events and all of their dates.
+  delete props?._sentryTraceData;
+  delete props?._sentryBaggage;
+  delete props?.data?.subscription?.currentPeriodStart;
+  delete props?.data?.subscription?.currentPeriodEnd;
+  const extra = rawProps ? JSON.stringify(props,null,2).split('\n').filter(line=>line.trim()) : [];
   const all = [...lines, ...extra];
-  return { lines: all, lineHashes: all.map((line) => short(line).slice(0, 8)), hash: short(all.join('\n')), chars: all.join('\n').length, hasNextData: !!props };
+  return { lines: all, lineHashes: all.map((line) => short(line).slice(0, 8)), hash: short(all.join('\n')), chars: all.join('\n').length, hasNextData: !!rawProps };
 }
 
 // Kulturhuset serverer hele programmet når GET-filteret øker sidegrensen.

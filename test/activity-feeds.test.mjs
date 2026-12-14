@@ -5,6 +5,23 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createStore } from '../src/store.mjs';
 import { addedLines, crawlBarnasAsker, crawlHsia, cultureProgramSnapshot, cultureProgramUrl, hsiaSearchUrl, pageSnapshot, parseBarnasCalendarPage, parseHsiaCards, parseHsiaDetail } from '../src/activity-feeds.mjs';
+
+test('Next.js request and subscription timestamps do not reopen an unchanged activity page', () => {
+  const snapshot = (revision, date) => pageSnapshot('<main><h1>Activities</h1></main><script id="__NEXT_DATA__" type="application/json">'
+    + JSON.stringify({ props: { pageProps: {
+      _sentryTraceData: 'trace-' + revision,
+      _sentryBaggage: 'baggage-' + revision,
+      data: {
+        subscription: { currentPeriodStart: revision, currentPeriodEnd: revision + 30 },
+        events: [{ title: 'Open hall', currentPeriodStart: date }],
+      },
+    } } }) + '</script>');
+  const first = snapshot(1, '2030-01-12');
+  assert.equal(snapshot(2, '2030-01-12').hash, first.hash);
+  assert.notEqual(snapshot(2, '2030-01-19').hash, first.hash);
+  assert.ok(first.lines.some(line => line.includes('Open hall')));
+  assert.ok(first.hasNextData);
+});
 import { createFeedRunner } from '../src/activity-feed-runner.mjs';
 
 const search = readFileSync('test/fixtures/hsia-search.html', 'utf8');
