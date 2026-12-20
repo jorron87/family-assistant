@@ -27,6 +27,11 @@ export function createOdaCart({oda,shopping,now=Date.now}) {
  }
  /** Adds to the list; an item that belongs at Oda goes straight into the cart. */
  async function list(input) {
+  if(input.action==='cartPicks'){
+   const cart=await oda.cart();
+   cached=null;
+   return shopping.saveCartPicks(cart,input.ids);
+  }
   const entry=shopping.list(input);
   if(!['add','route','choose','toOda'].includes(input.action)||entry.storeName!=='Oda'||!entry.odaProductId||!oda.status().connected)return entry;
   const limit=shopping.odaLimit(entry.odaProductId),wanted=Math.max(1,Math.round(entry.packs??1)),quantity=Math.min(100,limit??100,wanted);

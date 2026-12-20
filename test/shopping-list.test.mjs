@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {shoppingStore,collapseSameProduct,sameProductLine} from '../src/shopping.mjs';
+import {createOdaCart} from '../src/shopping-oda-cart.mjs';
+import {cartAmounts,cartOptions} from '../src/cart-comparison.mjs';
 
 const NOW='2026-11-08T12:00:00Z';
 function setup() {
@@ -92,6 +94,64 @@ test('the cart review warns per line about limits and better places',()=>{
  const cart={groups:[{items:[{product:{id:555,name:'Hvetemel'},quantity:10,totalGrossAmount:'300.00'},{product:{id:9,name:'Noe annet'},quantity:1,totalGrossAmount:'10.00'}]}],validationMessages:['Dessverre tilbyr vi maks 2 stk Hvetemel per person.'],totalGrossAmount:'310.00'};
  const review=shop.cartReview(cart);
  assert.equal(review.lines.length,2);assert.equal(review.lines[0].elsewhere.storeName,'Nærbutikk');assert.match(review.lines[0].limit,/maks 2/);assert.equal(review.lines[1].elsewhere,null);assert.equal(review.lines[1].limit,null);
+});
+
+test('live cart uses discounted prices and native messages, then rechecks before a local list write',async()=>{
+ const {shop,state}=setup(),w=flour(shop);odaItem(shop,w.id,{price:40});withChain(shop,w,18);
+ const line={product:{id:555,name:'Hvetemel',price:'20.00'},quantity:3,total_gross_amount:'120.00'};
+ const cart={groups:[{items:[line]}],validation_messages:['Maks 3 stk Hvetemel per person'],total_gross_amount:'63.50'};
+ const live=createOdaCart({shopping:shop,oda:{cart:async()=>cart,status:()=>({connected:true}),addToCart:()=>assert.fail('unexpected cart write')}});
+ const result=await live.read(),item=result.lines[0],pick=item.alternatives[0];
+ assert.equal(result.total,'63.50');assert.equal(item.limit,cart.validation_messages[0]);
+ assert.equal(item.total,60);assert.equal(item.estimated,true);assert.equal(item.unitPrice,20);
+ assert.equal(pick.saving,6);assert.equal(pick.packs,3);assert.equal(item.elsewhere,null);
+ const add=ids=>live.list({action:'cartPicks',ids});
+ await assert.rejects(add([pick.id,'stale']),/endret/);
+ await assert.rejects(add([pick.id,pick.id]),/endret/);
+ line.product.price='15.00';
+ await assert.rejects(add([pick.id]),/endret/);
+ assert.equal(state.shopping.shoppingList.length,0);
+ line.product.price='20.00';
+ assert.equal((await add([pick.id])).added,1);
+ assert.equal((await live.read()).lines[0].onList,'Nærbutikk');
+ await assert.rejects(add([pick.id]),/endret/);
+ const [entry]=shop.familyView().list.open;
+ assert.equal(entry.packs,3);assert.equal(entry.saving,6);assert.equal(entry.watchId,w.id);
+ assert.equal(line.quantity,3);
+});
+
+test('bounded discounts require reconciliation against the whole basket',()=>{
+ const lines=[{quantity:4,total_gross_amount:'80.00',product:{price:'15',description:'Maks 3 til nedsatt pris, 200 g'}},
+  {quantity:1,total_gross_amount:'25',product:{price:'20'}}];
+ const total=discount=>cartAmounts({total_breakdown:{subtotal:105,product_discounts:discount}},lines);
+ assert.deepEqual(total(-20),[{total:65,estimated:false},{total:20,estimated:false}]);
+ assert.deepEqual(total(-22)[0],{total:60,estimated:true});
+});
+
+test('category leads preserve dietary and form constraints and never duplicate an approved deal',()=>{
+ const member=(name,price)=>({eligible:true,productKey:name,product:{name,packKnown:true,unit:'kg',pack:1,store:'market'},price:{grossPackPrice:price}});
+ const category={byOdaId:()=>1,groupsOf:()=>[{groupId:1}],group:()=>({leaf:true}),members:()=>[member('Hvetemel',10),member('Glutenfritt mel',20)]};
+ const base={line:{product:{id:1,name:'Glutenfritt mel'},quantity:1},total:30,packAmount:1,unit:'kg',stores:[{id:'near',name:'Store',chainCode:'market'}],
+   variablePack:()=>false,excluded:()=>false,category,quotes:[]};
+ const check=cartOptions(base);
+ assert.equal(check.compared,false);assert.equal(check.options[0].name,'Glutenfritt mel');assert.equal(check.options[0].reviewed,false);
+ const withQuote=cartOptions({...base,quotes:[{storeId:'near',name:'Glutenfritt mel',unit:'kg',packAmount:1,price:20}]});
+ assert.equal(withQuote.options.length,1);assert.equal(withQuote.options[0].reviewed,true);
+});
+
+test('cart comparisons cover the full quantity, respect limits and compare quality only on a shared scale',()=>{
+ const base={line:{product:{id:1},quantity:3},total:60,packAmount:.5,unit:'kg',stores:[{id:'near',name:'Store'}],
+   variablePack:()=>false,quality:{key:'a',label:'Raw',score:50},reader:{quality:key=>({key,score:70})}};
+ const options=patch=>cartOptions({...base,quotes:[{storeId:'near',name:'Example',price:25,packAmount:1,unit:'kg',...patch}]}).options;
+ assert.equal(options({})[0].saving,10);
+ assert.equal(options({price:31}).length,0);
+ assert.equal(options({maxPacks:1}).length,0);
+ assert.equal(options({bundlePacks:3}).length,0);
+ assert.equal(options({unit:'l'}).length,0);
+ assert.equal(options({packAmount:null}).length,0);
+ assert.equal(options({price:31,productKey:'a'})[0].saving,-2);
+ assert.equal(options({price:31,productKey:'b'}).length,0);
+ assert.equal(options({price:10,bundlePacks:3})[0].packs,3);
 });
 
 test('the cheapest Oda variant is the default and a chosen variant is remembered',()=>{

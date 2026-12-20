@@ -128,6 +128,10 @@ Engrosbutikker kan ha priser uten moms. Sett `pricesIncludeVat:false` på butikk
 
 Oda-kurven endres bare når familien velger en konkret vare og mengde. Tjenesten leser kurven først, sender en relativ endring én gang og kontrollerer faktisk ettertilstand. En `uncertain`-kvittering skal sjekkes i Oda, aldri gjentas automatisk med ny handlings-ID. Kasse, betaling og automatiske kjøp inngår ikke. OAuth kan kreve ny innlogging; ikke påstå at integrasjonen er manuelt verifisert før faktisk OAuth, ordrehenting og valgt kurvhandling er testet.
 
+Handel → Liste viser sammenligningen mot den åpne Oda-kurven. Bruk kurvens egne beløp og meldinger. Fordel begrensede produktrabatter bare når hele regnestykket stemmer med delsum og produktrabatt. Ellers brukes det laveste av oppgitt linjesum og annonsert pris ganger antall som forsiktig anslag. Alternative kjøp må dekke hele mengden med hele pakker og gyldige tilbudsbunter innenfor kundegrensen. Bare gjennomgåtte alternativer inngår i samlet besparelse. Kategoritreff merket «Sjekk variant» må velges individuelt og gir ingen automatisk kobling til lager eller varefamilie. Sammenlign råvarescore bare med samme målegrunnlag.
+
+`POST /api/shopping/list` (og mobilens tilsvarende rute) med `{action:"cartPicks",ids:[…]}` tar imot valgte alternativ-ID-er fra `/oda/live`. Tjenesten leser kurven på nytt og kontrollerer hele utvalget før lokal lagring. Endret mengde, pris eller en allerede listeført kurvlinje krever ny vurdering. Operasjonen foretar ingen Oda-skriving. Kontroller «Også på handlelisten» før bestilling.
+
 ### Kjente Oda-varer og aktuelle priser
 
 Produktets gjennomgåtte kanoniske Oda-lenke bestemmer produkt-ID. Lenken til en priskvittering er separat og kan aldri erstatte denne identiteten. Et tidligere uttrykkelig variantvalg beholdes også når varen midlertidig mangler en fersk pris; en dyrere variant velges ikke stille som erstatning.

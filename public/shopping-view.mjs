@@ -59,7 +59,8 @@ export function installShoppingView({panel,banner=null,onOpen=()=>{},onExplore=n
   const draftEdits=new Map(),cartState=new Map(),cartIds=new Map();let cartBusy=false;
   const check={itemId:null,query:'',price:'',size:null,custom:'',customUnit:null};
   let listNeed='later',cart=null,cartHolder=null,draftSync=null;
-  const cartPending=new Map();
+  const cartPending=new Map(),cartPicks=new Map();
+  let cartStore=null,cartSaving=false,cartLoading=false,cartVersion=0;
   const stockDraft={text:'',location:'',mode:'minimum',files:[],intakeId:null,clientId:crypto.randomUUID()},stockPreviews=new Map();let stockSending=false;
   let dirty=false,data=null,tab='buy',search='',location='all',stale=false,odaQuery='',toastTimer=null;
   const chosen=new Map(),openSections=new Set(['draft-elsewhere']);
@@ -657,8 +658,17 @@ export function installShoppingView({panel,banner=null,onOpen=()=>{},onExplore=n
     return row;
   }
   async function loadCart(force=false) {
-    if(!data?.oda.connected||cartPending.size)return;
-    try{cart=await api(force?'/oda/live?force=1':'/oda/live');drawCart();}catch{}
+    if(!data?.oda.connected||cartPending.size||cartSaving||cartLoading&&!force)return;
+    const version=++cartVersion;
+    cartLoading=true;
+    try{
+      const next=await api(force?'/oda/live?force=1':'/oda/live');
+      if(version===cartVersion&&!cartPending.size&&!cartSaving){cart=next;drawCart();}
+    }catch{
+      if(version!==cartVersion)return;
+      if(cart){cart={...cart,stale:true};drawCart();}
+      else cartHolder?.replaceChildren(button('Kunne ikke hente Oda-kurven · prøv igjen',()=>loadCart(true),'shop-explore'));
+    }finally{if(version===cartVersion)cartLoading=false;}
   }
   function saveLine(line) {
     const pending=cartPending.get(line.productId);
@@ -673,7 +683,7 @@ export function installShoppingView({panel,banner=null,onOpen=()=>{},onExplore=n
   }
   function cartLine(line) {
     const row=el('div',undefined,'shop-draft-row');
-    const text=el('div',undefined,'shop-list-text');text.append(productName(line.name,{key:line.productKey,watchId:line.watchId}),el('span',[line.total?kr(Number(line.total)):null,line.unitPrice?price(line.unitPrice)+'/'+line.unit:null].filter(Boolean).join(' · '),'shop-sub'));
+    const text=el('div',undefined,'shop-list-text');text.append(productName(line.name,{key:line.productKey,watchId:line.watchId}),el('span',[line.total!=null?(line.estimated?'Fra ':'')+price(Number(line.total)):null,line.unitPrice&&line.unit?price(line.unitPrice)+'/'+line.unit:null].filter(Boolean).join(' · '),'shop-sub'));
     const swapTo=variant=>act(async()=>{const quantity=line.packAmount?Math.max(1,Math.round(line.quantity*line.packAmount/variant.packAmount)):line.quantity;cart=await api('/oda/swap',{requestId:crypto.randomUUID(),fromProductId:line.productId,toProductId:variant.productId,quantity,watchId:line.watchId});},'Variant byttet i kurven.');
     const value=el('span',String(line.quantity),'shop-step-value'),step=el('div',undefined,'shop-step');
     const change=delta=>{
@@ -696,26 +706,114 @@ export function installShoppingView({panel,banner=null,onOpen=()=>{},onExplore=n
       box.append(el('span','Lignende vare hos Oda: '+other.name+', '+price(other.unitPrice)+'/'+other.unit+' ('+other.diffPct+' % lavere).'+quality),button('Bytt',()=>act(async()=>{const quantity=other.linePackAmount?Math.max(1,Math.round(line.quantity*other.linePackAmount/other.packAmount)):line.quantity;cart=await api('/oda/swap',{requestId:crypto.randomUUID(),fromProductId:line.productId,toProductId:other.productId,quantity});},'Variant byttet i kurven.')));
       row.append(box);
     }
-    const lineContext={watchId:line.watchId,name:line.name,unit:line.unit??line.familyUnit,currentUnit:line.unitPrice??(line.savings&&line.places?.[0]?line.places[0].unitPrice+line.savings.perUnit:0),amount:()=>line.quantity*(line.packAmount??0),label:()=>line.quantity+' pk i kurven',removeFromCart:()=>act(async()=>{cart=await api('/oda/line',{requestId:crypto.randomUUID(),productId:line.productId,delta:-line.quantity});},'Fjernet fra kurven.')};
-    if(line.places?.length)row.append(cheaperBlock(line,lineContext));
-    else if(line.cheapestKnown&&!line.elsewhere)row.append(el('div','Billigste vi kjenner: '+price(line.cheapestKnown.unitPrice)+'/'+line.unit+' hos '+line.cheapestKnown.storeName+'.','shop-known'));
-    if(line.variants?.length>1||line.others?.length)row.append(variantChooser(line.watchId??'product:'+line.productId,line.variants,line.productId,line.unit??line.familyUnit,swapTo,line.others,lineContext));
+    if(line.onList)row.append(el('div','Også på listen hos '+line.onList,'shop-known'));
+    if(line.variants?.length>1||line.others?.length)row.append(variantChooser(line.watchId??'product:'+line.productId,line.variants,line.productId,line.unit??line.familyUnit,swapTo,line.others));
     return row;
+  }
+
+  function cartPlanner(card){
+    const lines=cart.lines.filter(l=>!l.onList&&l.alternatives?.length);
+    const stores=new Map();
+    for(const l of lines)for(const o of l.alternatives)stores.set(o.storeId,o.storeName);
+    if(!stores.has(cartStore))cartStore=null;
+    const chosen=[];
+    for(const [id,key] of cartPicks){
+      const o=lines.find(l=>l.productId===id)?.alternatives.find(x=>x.id===key);
+      if(o)chosen.push(o);else cartPicks.delete(id);
+    }
+    const compared=cart.lines.filter(l=>l.compared).length;
+    card.append(el('p',compared+' av '+cart.lines.length+' varelinjer har en sammenlignbar butikkpris.','shop-sub'));
+    if(!lines.length)return;
+    const rows=lines.map(line=>({line,offers:line.alternatives.filter(o=>!cartStore||o.storeId===cartStore)})).filter(x=>x.offers.length);
+    const deals=rows.filter(x=>x.offers.some(o=>o.reviewed&&o.saving>0));
+    const best=x=>x.offers.find(o=>o.reviewed&&o.saving>0);
+    deals.sort((a,b)=>best(b).saving-best(a).saving);
+    const box=el('div',undefined,'cart-plan');
+    box.append(chips([[null,'Alle butikker'],...stores],cartStore,id=>{cartStore=id;drawCart();},'Vis alternativer i butikk'));
+    const renderOption=(line,o)=>{
+      const row=el('div',undefined,'cart-option'),pick=el('input'),label=el('label');
+      pick.type='checkbox';pick.checked=cartPicks.get(line.productId)===o.id;pick.disabled=!!cart.stale||cartSaving;
+      pick.onchange=()=>{if(pick.checked)cartPicks.set(line.productId,o.id);else cartPicks.delete(line.productId);drawCart();};
+      const delta=o.saving>0?(o.reviewed?'Spar ':'Mulig forskjell ')+price(o.saving):o.saving===0?'Samme pris':price(-o.saving)+' mer';
+      label.append(pick,el('strong',o.storeName),el('span',delta,'cart-delta'));
+      row.append(label,productName(o.name,{key:o.productKey,watchId:o.reviewed?line.watchId:null}),
+        el('span',o.packs+' × '+packLabel(o.packAmount,o.unit)+' · '+price(o.cost)+' ('+price(o.packPrice/o.packAmount)+'/'+o.unit+')','shop-sub'));
+      if(o.scores)row.append(el('span',o.scores.label+' · '+o.scores.other+' mot '+o.scores.own+' hos Oda, av 100','shop-sub'));
+      const date=Number.isFinite(Date.parse(o.receiptAt))?new Intl.DateTimeFormat('nb-NO',{day:'numeric',month:'short',timeZone:'Europe/Oslo'}).format(new Date(o.receiptAt)):null;
+      row.append(el('span',[o.reviewed?null:'Sjekk variant',...o.terms,date?'Pris registrert '+date:'Ukjent prisdato'].filter(Boolean).join(' · '),'shop-sub'));
+      if(o.sourceUrl&&!isKiosk()&&/^https:\/\//i.test(o.sourceUrl))row.append(link('Se hos kilden ↗',o.sourceUrl));
+      return row;
+    };
+    const renderLine=({line,offers})=>{
+      const row=el('div',undefined,'cart-compare');
+      row.append(productName(line.name,{key:line.productKey,watchId:line.watchId}),
+        el('span','Oda · '+line.quantity+' × '+packLabel(line.packAmount,line.unit)+' · '+(line.estimated?'fra ':'')+price(line.total),'shop-sub'));
+      const picked=line.alternatives.find(o=>o.id===cartPicks.get(line.productId));
+      if(picked&&!offers.includes(picked))row.append(el('span','Valgt hos '+picked.storeName+'. Et nytt valg erstatter dette.','shop-sub'));
+      const first=offers.includes(picked)?picked:offers[0];
+      row.append(renderOption(line,first));
+      if(offers.length>1)row.append(details('cart-more:'+line.productId,'Flere alternativer ('+(offers.length-1)+')',node=>{
+        for(const o of offers)if(o!==first)node.append(renderOption(line,o));
+      },'shop-variants'));
+      return row;
+    };
+    if(deals.length){
+      const sum=deals.reduce((n,x)=>n+best(x).saving,0);
+      box.append(el('h3','Spar opptil '+price(sum)+' på '+deals.length+' varelinjer'),
+        el('p','Hele pakker som dekker mengden i kurven. Før reise og eventuelle kurvrabatter. Sjekk lokal pris og lager.','shop-sub'));
+      const all=button('Velg billigste per vare',()=>{for(const x of deals)cartPicks.set(x.line.productId,best(x).id);drawCart();},'shop-explore');
+      all.disabled=cartSaving||!!cart.stale;box.append(all,...deals.map(renderLine));
+    }
+    const more=rows.filter(x=>!best(x)).sort((a,b)=>b.offers[0].saving-a.offers[0].saving);
+    if(more.length)box.append(details('cart-check','Sjekk variant eller høyere råvarescore ('+more.length+')',node=>{
+      node.append(el('p','Varer fra samme kategori kan ha andre egenskaper. Sjekk innhold før du velger.','shop-sub'),...more.map(renderLine));
+    },'shop-why'));
+    if(chosen.length){
+      const footer=el('div',undefined,'cart-save'),groups=new Map();
+      for(const o of chosen)groups.set(o.storeName,(groups.get(o.storeName)??0)+1);
+      const net=chosen.reduce((n,o)=>n+(o.reviewed?o.saving:0),0),checks=chosen.filter(o=>!o.reviewed).length;
+      footer.append(el('strong',[...groups].map(([name,n])=>name+' ('+n+')').join(' · ')),
+        el('span',[net>0?'Spar '+price(net):net<0?price(-net)+' mer':null,checks?checks+' til sjekk utenom summen':null,'Varene blir liggende hos Oda.'].filter(Boolean).join(' · '),'shop-sub'));
+      const save=button(cartSaving?'Lagrer …':'Legg '+chosen.length+' på handlelisten',async()=>{
+        if(cartSaving||cart.stale||cartPending.size)return;
+        cartSaving=true;drawCart();
+        try{
+          const result=await api('/list',{action:'cartPicks',ids:chosen.map(o=>o.id)});
+          cartPicks.clear();cartStore=null;
+          await load();cart=null;render(true);
+          toast(result.added+' lagt på handlelisten. Husk å fjerne eventuelle dobbeltkjøp hos Oda.');
+        }catch(error){fail(error);}
+        finally{cartSaving=false;await loadCart(true);if(!cartPicks.size)panel.querySelector('.shop-store')?.scrollIntoView({block:'start'});}
+      },'shop-add');
+      save.disabled=cartSaving||!!cart.stale;
+      const clear=button('Nullstill',()=>{cartPicks.clear();drawCart();},'shop-explore');clear.disabled=cartSaving;
+      footer.append(save,clear);box.append(footer);
+    }
+    card.append(box);
   }
   function drawCart() {
     draftSync?.();
-    if(!cartHolder||!cartHolder.isConnected||!cart)return;
+    if(!cartHolder?.isConnected||!cart)return;
     const card=el('section',undefined,'shop-card'),count=cart.lines.reduce((n,x)=>n+x.quantity,0);
     const head=el('div',undefined,'shop-store-head');
-    head.append(el('h3','Oda-kurven'),el('span',count?count+' varer · '+kr(Number(cart.total)):'Tom','shop-sub'));
+    head.append(el('h3','Oda-kurven'),el('span',count?count+' varer'+(cart.total!=null?' · '+price(Number(cart.total)):''):'Tom','shop-sub'),button('Oppdater',()=>loadCart(true),'shop-explore'));
+    if(data.list.open.length)head.append(button('Til butikklistene ↓',()=>panel.querySelector('.shop-store')?.scrollIntoView({block:'start'}),'shop-explore'));
     card.append(head);
     if(cart.stale)card.append(el('p','Kunne ikke hente kurven akkurat nå. Viser sist kjente.','shop-sub'));
-    const listed=cart.lines.map(x=>x.limit);
-    for(const text of cart.messages)if(!listed.includes(text))card.append(el('div',text,'shop-limit'));
-    const lineSaving=x=>(x.savings?.perUnit??0)*x.quantity*(x.packAmount??0),cartGroups=splitCheaper(cart.lines,lineSaving),inCartSaving=cartGroups.cheaper.reduce((n,x)=>n+lineSaving(x),0);
-    if(cartGroups.cheaper.length)card.append(el('p',`Billigere et annet sted (${cartGroups.cheaper.length})${inCartSaving?` · spar opptil ${kr(inCartSaving)} på antallet i kurven`:''}`,'shop-group-label'),...cartGroups.cheaper.map(cartLine));
-    if(cartGroups.cheaper.length&&cartGroups.rest.length)card.append(el('p','Resten av kurven','shop-group-label'));
-    card.append(...[...cartGroups.rest].sort((x,y)=>Number(!!y.limit)-Number(!!x.limit)).map(cartLine));
+    for(const text of cart.messages)card.append(el('div',text,'shop-limit'));
+    if(count){
+      cartPlanner(card);
+      const groups=[['listed','Også på handlelisten',x=>x.onList],['prices','Sammenlignet',x=>!x.onList&&x.compared],['unknown','Uten sikker sammenligning',x=>!x.onList&&!x.compared]];
+      for(const [id,title,match] of groups){
+        const lines=cart.lines.filter(match).sort((a,b)=>Number(!!b.limit)-Number(!!a.limit)||b.total-a.total);
+        if(lines.length)card.append(details('cart-'+id,title+' ('+lines.length+')',node=>{
+          if(id==='listed')node.append(el('p','Sjekk hva du vil beholde hos Oda før du bestiller.','shop-sub'));
+          if(id==='unknown')node.append(el('p','Vi mangler en sikker variant, pakningsstørrelse eller aktuell butikkpris.','shop-sub'));
+          const fill=()=>{if(node.open&&!node.querySelector('.shop-draft-row'))node.append(...lines.map(cartLine));};
+          node.addEventListener('toggle',fill);fill();
+        },'shop-why'));
+      }
+    }
     if(count&&cart.url&&!isKiosk()){const go=link('Til kassen hos Oda ↗',cart.url);go.className='shop-source';card.append(go);}
     cartHolder.replaceChildren(card);
   }
@@ -800,8 +898,8 @@ export function installShoppingView({panel,banner=null,onOpen=()=>{},onExplore=n
       if(lineGroups.cheaper.length&&lineGroups.rest.length)section.append(el('p','Resten','shop-group-label'));
       section.append(...lineGroups.rest.map(listRow));root.append(section);
     }
-    cartHolder=el('div');
-    if(data.oda.connected)root.append(cartHolder);
+    cartHolder=el('div','Henter Oda-kurven …');
+    if(data.oda.connected)root.insertBefore(cartHolder,addCard.nextSibling);
     if(data.odaDraft.items.length)root.append(odaDraftCard());
     drawCart();loadCart();
     if(data.list.done.length)root.append(details('done',`Kjøpt (${data.list.done.length})`,node=>{node.append(...data.list.done.map(listRow),button('Tøm kjøpte',()=>act(()=>api('/list',{action:'clear'}))));},'shop-fold'));

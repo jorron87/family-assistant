@@ -16,7 +16,8 @@ import {createShoppingAssortment} from './shopping-assortment.mjs';
 import {searchAssortmentFamilies} from './assortment-family-search.mjs';
 import {subcategoryPrices} from './shopping-subcategories.mjs';
 import {currentPriceReceipt,RECENT_PRICE_MS} from './price-freshness.mjs';
-import {buildBargains,bargainHideKeys,fitsFamily,normalName} from './shopping-bargains.mjs';
+import {buildBargains,bargainHideKeys,fitsFamily,hiddenBargain,normalName} from './shopping-bargains.mjs';
+import {cartAmounts,cartOptions} from './cart-comparison.mjs';
 import {createSesumTaxonomy} from './sesum-taxonomy.mjs';
 import {sesumCollectionCompletion} from './sesum-completion.mjs';
 import {createResearchScope,groupPlacementWork,placementProof,placementDelta,familyBasisIndex} from './sesum-research-scope.mjs';
@@ -1115,18 +1116,59 @@ export function shoppingStore(state,{save,now=()=>new Date(),files,libraryPrices
     for(const [watchId,list] of products)for(const p of list)if(!byProduct.has(p.productId))byProduct.set(p.productId,{watchId,product:p});
     const walk=value=>{if(!value||typeof value!=='object')return;if(value.product&&typeof value.quantity==='number'){lines.push(value);return;}for(const child of Object.values(value))if(child&&typeof child==='object')walk(child);};
     walk(cart.groups);
-    const messages=cart.validationMessages??[];
-    return {url:cart.url??null,total:cart.totalGrossAmount,messages,lines:lines.map(line=>{
+    const messages=cart.validation_messages??cart.validationMessages??[],category=taxonomy?.reader();
+    const open=listOpen();
+    const amounts=cartAmounts(cart,lines);
+    return {url:cart.url??null,total:cart.total_gross_amount??cart.totalGrossAmount??null,messages,lines:lines.map((line,index)=>{
       const hit=byProduct.get(line.product.id),w=hit&&s.watches[hit.watchId],limit=s.odaLimits[line.product.id]?.max??null;
       const lower=line.product.name.toLocaleLowerCase('nb-NO'),message=messages.find(text=>{const m=text.match(/maks\s+\d+\s*stk\s+(.+?)\s+per\s+person/i);return m&&lower.includes(m[1].toLocaleLowerCase('nb-NO'));})??null;
       const over=limit!=null&&line.quantity>limit?'Oda tillater maks '+limit+'.':null;
-      const better=w?betterThanOda(w,hit.product.unitPrice,line.quantity*hit.product.packAmount,found,at):null;
-      const lineUnit=hit?hit.product.unitPrice:null,cheapestVariant=hit?products.get(hit.watchId)[0]:null;
+      const {total,estimated}=amounts[index];
+      const productKey=hit?catalogKey(hit.product):reader?.byOdaId(line.product.id)??null;
+      const outside=!hit&&productKey?reader.product(productKey):null;
+      const packAmount=hit?.product.packAmount??outside?.pack??null,unit=w?.unit??outside?.unit??null;
+      const lineUnit=total!==null&&packAmount>0&&line.quantity>0?total/(line.quantity*packAmount):null;
+      const cheapestVariant=hit?products.get(hit.watchId)[0]:null;
       const cheaperVariant=cheapestVariant&&cheapestVariant.productId!==line.product.id&&cheapestVariant.unitPrice<lineUnit?{productId:cheapestVariant.productId,name:cheapestVariant.name,unitPrice:round(cheapestVariant.unitPrice),packPrice:cheapestVariant.currentPrice,packAmount:cheapestVariant.packAmount,diffPct:Math.round((lineUnit-cheapestVariant.unitPrice)/lineUnit*100)}:null;
-      const knownLow=w?quotesFor(w,found.prices)[0]:null,cheapestKnown=knownLow&&knownLow.unitPrice<(cheaperVariant?.unitPrice??lineUnit)?{storeName:knownLow.storeName,unitPrice:round(knownLow.unitPrice)}:null;
-      const outsideKey=hit?null:reader?.byOdaId(line.product.id),outside=outsideKey?reader.product(outsideKey):null,block=hit?variantBlock(w,products.get(hit.watchId),line.product.id,found.prices,hit.product,lineUnit,{annual:needOf(w,a).amount}):variantBlock(null,[],null,found.prices,outside?{store:outside.store,id:outside.id}:null,outside&&outside.pack>0&&outside.quote.grossPackPrice?outside.quote.grossPackPrice/outside.pack:null);
-      return {...block,productKey:hit?`kassal:ODA_NO:${hit.product.id}`:outsideKey??null,pills:hit?hit.product.pills??null:outsideKey?reader.pills(outsideKey):null,libraryAlternative:hit?null:libraryAlternative(line.product.id,reader),unitPrice:lineUnit===null?null:round(lineUnit),cheaperVariant,cheapestKnown,productId:line.product.id,name:line.product.name,quantity:line.quantity,total:line.totalGrossAmount,limit:message??over,elsewhere:better,watchId:hit?.watchId??null,unit:w?.unit??null,packAmount:hit?.product.packAmount??outside?.pack??null,image:imageRef(hit?.product.image??outside?.image)};
+      const quotes=w?quotesFor(w,found.prices):[],knownLow=quotes[0],cheapestKnown=knownLow&&knownLow.unitPrice<(cheaperVariant?.unitPrice??lineUnit)?{storeName:knownLow.storeName,unitPrice:round(knownLow.unitPrice)}:null;
+      const block=hit?variantBlock(w,products.get(hit.watchId),line.product.id,found.prices,hit.product,lineUnit,{annual:needOf(w,a).amount}):variantBlock(null,[],null,found.prices,outside?{...outside,productKey}:null,lineUnit);
+      const otherQuotes=quotes.filter(q=>q.chainCode!=='ODA_NO').map(q=>({...q,productKey:q.kind==='offer'?null:catalogKey(q)}));
+      if(outside&&unit)for(const m of familyMembers(null,{...outside,productKey},found.prices)){
+        const p=m.product,store=s.settings.stores.find(x=>x.chainCode===p.store);
+        if(!store||!m.eligible||p.store==='ODA_NO'||p.unit!==unit||reader.group(m.groupId)?.unit!==unit)continue;
+        otherQuotes.push({...p,storeId:store.id,productKey:m.productKey,price:m.price.grossPackPrice,packAmount:p.pack,lastChecked:m.price.receiptAt,unconfirmed:true});
+      }
+      const {compared,options}=cartOptions({line,unit,packAmount,total,watch:w,reader,category,stores:s.settings.stores,variablePack,
+        quality:productKey?reader?.quality(productKey):null,
+        quotes:otherQuotes,
+        excluded:(p,k)=>w&&(found.prices.excluded.has(w.id+'|'+k)||scopedProductHeld(found.prices[priceContextExclusions](w),p,k)||
+          nativeHoldsMember(p,k,w.id,found.prices.reviewedNative)||unwantedMatch(w.id)?.({key:k,name:p.name,ean:p.ean}))});
+      const alternatives=options.filter(o=>!w||!hiddenBargain(s.bargainHides,{watchId:w.id,storeKey:o.storeId,productKey:o.productKey,offerId:o.offerId,productName:o.name,unitPrice:round(o.packPrice/o.packAmount)},at));
+      const best=alternatives.find(o=>o.reviewed&&o.saving>=MOVE_MIN_KR&&100*o.saving/total>=MOVE_MIN_PCT);
+      const better=best?{...best,unitPrice:round(best.packPrice/best.packAmount),diffPct:Math.round(100*best.saving/total)}:null;
+      const onList=open.find(e=>e.cartSourceId===line.product.id)?.storeName??null;
+      return {...block,productKey,pills:hit?hit.product.pills??null:outside?reader.pills(productKey):null,libraryAlternative:hit?null:libraryAlternative(line.product.id,reader),
+        unitPrice:lineUnit===null?null:round(lineUnit),cheaperVariant,cheapestKnown,productId:line.product.id,name:line.product.name,quantity:line.quantity,total,estimated,
+        limit:message??over,elsewhere:better,watchId:hit?.watchId??null,unit,packAmount,image:imageRef(hit?.product.image??outside?.image),alternatives,compared,onList};
     })};
+  }
+  function saveCartPicks(cart,ids) {
+    if(!Array.isArray(ids)||!ids.length||ids.length>500)throw Error('Velg varer først.');
+    const review=cartReview(cart),seen=new Set(),offers=new Set();
+    const additions=ids.map(id=>{
+      const line=review.lines.find(l=>l.alternatives.some(o=>o.id===id));
+      if(!line||line.onList||seen.has(line.productId))throw Error('Kurven eller listen har endret seg. Oppdater og velg på nytt.');
+      const o=line.alternatives.find(o=>o.id===id);
+      if(offers.has(o.offerId)||listOpen().some(e=>o.offerId?e.offerId===o.offerId:e.productKey===o.productKey&&e.storeName===o.storeName))
+        throw Error(o.name+' er allerede valgt. Sjekk antallet på listen.');
+      seen.add(line.productId);
+      if(o.offerId)offers.add(o.offerId);
+      return {id:randomUUID(),cartSourceId:line.productId,need:'later',routing:null,routeAttempts:0,odaProductId:null,addedAt:now().toISOString(),checkedAt:null,
+        offerId:o.offerId,watchId:o.reviewed?line.watchId:null,name:o.name,detail:'I Oda-kurven: '+line.name,storeId:o.storeId,storeName:o.storeName,
+        productKey:o.productKey,productUrl:httpsUrl(o.sourceUrl),packs:o.packs,packAmount:o.packAmount,unit:o.unit,unitPrice:round(o.packPrice/o.packAmount),
+        saving:o.reviewed&&o.saving>0?o.saving:null,reason:[!o.reviewed?'Sjekk variant':o.saving>0?'Billigere enn Oda':'Høyere råvarescore',...o.terms].join(' · ')};
+    });
+    return update(()=>{s.shoppingList.push(...additions);return {added:additions.length};});
   }
   const listOpen=()=>s.shoppingList.filter(x=>!x.checkedAt);
   function listView(today,priceContext=currentPrices(),a=analysis()) {
@@ -2203,5 +2245,5 @@ export function shoppingStore(state,{save,now=()=>new Date(),files,libraryPrices
   });
   return {assortment,taxonomy,taxonomyBootstrapPlan:()=>inReadContext(()=>{
       const families=sesumFamilies(),native=catalog.entries();return {familyCount:families.length,families:families.map(f=>({...f,products:f.products.filter(p=>p.reviewCurrent),odaTargets:native.filter(e=>e.watchId===f.familyId&&e.store==='ODA_NO'&&e.status==='approved').map(e=>({odaProductId:odaProductIdFromUrl(e.sourceUrl),name:e.name,sourceUrl:e.sourceUrl,productKey:catalogKey(e)})).filter(p=>p.odaProductId).map(p=>{const row=assortmentState.products?.['oda:ODA_NO:'+p.odaProductId];return {...p,imported:!!row,available:row?.available??null,actualReceiptAt:row?.prices?.[0]?.receiptAt??null};})})),watchLinks:taxonomy?.watchLinks(families)??[]};
-    }),agentGroupSearch:(query,options)=>inReadContext(()=>taxonomy?taxonomy.search(query,options):searchAssortmentFamilies(libReader()?.index(),query,options)),agentPlacement,agentPlacementAsync,agentProgressSince,agentContext,agentContexts,agentProduct,agentLibrarySearch,agentGroup:id=>inReadContext(()=>{const category=taxonomy&&String(id).startsWith('sesum-category:')?taxonomy.definition(String(id).slice(15)):null;const group=category?{...category,groupId:id,fingerprint:category.fingerprint}:libReader()?.group(id);return group?{groupId:id,...structuredClone(group)}:null;}),agentFamilyBasis:()=>inReadContext(()=>agentFamilyBasis(sesumPlacementFamilies().families)),marketRefreshPlan,odaRefreshPlan,odaRefreshReceive,sesumFamilies,sesumPlacement,sesumReceivePrices,sesumReceiveMetadata:input=>sesumCatalogue.ingest(input),sesumCandidates,sesumRegister,sesumPriceReview,sesumOfferCandidates,sesumOfferReview,sesumPriceStatus:()=>inReadContext(()=>({...sesumPrices.status(),discovery:discovery.status(),catalogue:sesumCatalogue.status()})),familyReopen,listFamily,listFamilyWork,explorer,productInfo,libraryAudit,libraryAuditAck,libraryLink,libraryLinkCandidates,librarySearch,stockScan,stockIntake,feedFingerprint,completion,odaLimit:id=>s.odaLimits[id]?.max??null,imageSource,cartReview,recordOdaLimit,listRouteWork,listRouteAttempt,listRouteFinish,list,offerSource,feed,checklist,familyView,familySummary,pantry,item,dealAction,bargainAction,unwantedAction,followCategory,link,importOrders,settings,watch,offer,review,nutrition,market,catalogObserve,catalogReview,catalogEntries:watchId=>catalog.entries(watchId),analysis,queue,view,cartReceipt,receipt:id=>structuredClone(s.cartReceipts[id]??null)};
+    }),agentGroupSearch:(query,options)=>inReadContext(()=>taxonomy?taxonomy.search(query,options):searchAssortmentFamilies(libReader()?.index(),query,options)),agentPlacement,agentPlacementAsync,agentProgressSince,agentContext,agentContexts,agentProduct,agentLibrarySearch,agentGroup:id=>inReadContext(()=>{const category=taxonomy&&String(id).startsWith('sesum-category:')?taxonomy.definition(String(id).slice(15)):null;const group=category?{...category,groupId:id,fingerprint:category.fingerprint}:libReader()?.group(id);return group?{groupId:id,...structuredClone(group)}:null;}),agentFamilyBasis:()=>inReadContext(()=>agentFamilyBasis(sesumPlacementFamilies().families)),marketRefreshPlan,odaRefreshPlan,odaRefreshReceive,sesumFamilies,sesumPlacement,sesumReceivePrices,sesumReceiveMetadata:input=>sesumCatalogue.ingest(input),sesumCandidates,sesumRegister,sesumPriceReview,sesumOfferCandidates,sesumOfferReview,sesumPriceStatus:()=>inReadContext(()=>({...sesumPrices.status(),discovery:discovery.status(),catalogue:sesumCatalogue.status()})),familyReopen,listFamily,listFamilyWork,explorer,productInfo,libraryAudit,libraryAuditAck,libraryLink,libraryLinkCandidates,librarySearch,stockScan,stockIntake,feedFingerprint,completion,odaLimit:id=>s.odaLimits[id]?.max??null,imageSource,cartReview,saveCartPicks,recordOdaLimit,listRouteWork,listRouteAttempt,listRouteFinish,list,offerSource,feed,checklist,familyView,familySummary,pantry,item,dealAction,bargainAction,unwantedAction,followCategory,link,importOrders,settings,watch,offer,review,nutrition,market,catalogObserve,catalogReview,catalogEntries:watchId=>catalog.entries(watchId),analysis,queue,view,cartReceipt,receipt:id=>structuredClone(s.cartReceipts[id]??null)};
 }
