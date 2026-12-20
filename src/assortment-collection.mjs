@@ -186,11 +186,18 @@ export function createAssortmentCollection({dataDir,config={},kassal,receiveSesu
    if(job.kind==='product'&&input.status==='error'&&['http_404','http_410'].includes(input.error?.code)){
     job.pendingUnavailable={id:new URL(job.url).pathname.match(/^\/produkt\/(\d+)/)[1],sourceUrl:job.url,statusCode:Number(input.error.code.slice(5)),observedAt:input.fetchedAt};save(job);await receiveUnavailable(job.pendingUnavailable);finishUnavailable(job);return {accepted:true,status:'unavailable'};
    }
-   if(input.status!=='ok'||result?.ok!==true||result.kind!==job.kind){
+   let product,invalidProduct;
+   if(job.kind==='product'&&input.status==='ok'&&result?.ok===true&&result.kind===job.kind){
+    // A rejected source document must not strand every subsequent job in
+    // the batch. Storage/callback errors below still propagate for replay.
+    try{product=productResult(result,job,chains,new Date(Math.min(clock(),Date.parse(input.fetchedAt))),{isolateFuturePrices:true});}
+    catch(error){invalidProduct=error.message||'Invalid product receipt';}
+   }
+   if(invalidProduct||input.status!=='ok'||result?.ok!==true||result.kind!==job.kind){
     job.attempts++;
     job.status=job.attempts>=3?'blocked':'partial';
-    job.error=input.error?.code??result?.errors?.[0]??'incomplete-source-receipt';
-    job.errors=(result?.errors??[]).slice(0,20).map(s=>String(s).slice(0,500));
+    job.error=invalidProduct?'invalid-product-receipt':input.error?.code??result?.errors?.[0]??'incomplete-source-receipt';
+    job.errors=(invalidProduct?[invalidProduct]:result?.errors??[]).slice(0,20).map(s=>String(s).slice(0,500));
     const at=clock(),error=input.error??{},denied=['auth_required','rate_limited'].includes(job.error);
     const httpStatus=Number.isInteger(error.httpStatus)&&error.httpStatus>=400&&error.httpStatus<=599?error.httpStatus:null;
     const header=error.sourceRetryAfterMs;
@@ -225,7 +232,6 @@ export function createAssortmentCollection({dataDir,config={},kassal,receiveSesu
     }
     if(result.categories?.length){if(job.category==='index'&&result.categories.length!==result.total)throw Error('Incomplete native category tree.');job.pendingCategories={categories:result.categories,completeTree:job.category==='index',fetchedAt:input.fetchedAt,sourceUrl:job.url};save(job);await receiveCategories(job.pendingCategories);delete job.pendingCategories;job.categoryTreeReceipt=true;}
    }else{
-    const product=productResult(result,job,chains,new Date(clock()));
     // Save the complete validated source receipt before callback. On failure
     // the same idempotent native observation is replayed, never refetched.
     job.pending={familyIds:[],fetchedAt:input.fetchedAt,products:[{...product,sourceCategories:job.sourceCategories??[]}]};save(job);

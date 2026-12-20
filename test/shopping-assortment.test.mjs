@@ -90,6 +90,22 @@ test('Kassal pagination requires explicit end and unchanged full-catalogue scope
  assert.throws(()=>sesumCatalogueUrl('https://www.sesum.no/kategori/1-test?uten_butikk=KIWI'));assert.throws(()=>sesumCatalogueUrl('https://www.sesum.no/api/private'));
 });
 function collectionFixture(t,options={}){const dataDir=mkdtempSync(join(tmpdir(),'family-assortment-'));t.after(()=>rmSync(dataDir,{recursive:true,force:true}));const seen=[],settings={dataDir,config,encryptionKey:Buffer.alloc(32,23),now:()=>new Date(at),receiveSesum:async input=>seen.push(input),receiveKassal:async input=>seen.push(input),...options};return {seen,settings,api:createAssortmentCollection(settings)};}
+test('one invalid product cannot stall the batch and future quotes never date another chain',async t=>{
+ const f=collectionFixture(t);
+ f.api.bootstrap({productUrls:['https://www.sesum.no/produkt/1-one','https://www.sesum.no/produkt/2-two']});
+ const w=f.api.work(),[one,two]=w.jobs.filter(j=>j.kind==='product');
+ const receipt=(job,id,prices)=>({runId:w.runId,jobId:job.id,status:'ok',fetchedAt:at,result:{ok:true,kind:'product',sourceUrl:job.url,product:{id,name:'Synthetic item'},prices}});
+ const future={storeCode:'KIWI',price:10,observedAt:'2027-01-01T12:00:00Z',source:'synthetic'};
+ assert.equal((await f.api.receive(receipt(one,'1',[future]))).status,'partial');
+ assert.equal(f.seen.length,0);
+ await f.api.receive(receipt(two,'2',[future,{...future,storeCode:'REMA_1000',price:20,observedAt:at}]));
+ const item=f.seen[0].products[0];
+ assert.deepEqual(item.prices.map(p=>p.storeCode),['REMA_1000']);
+ assert.equal(item.rejectedPrices[0].observedAt,future.observedAt);
+ assert.equal(item.priceCandidates.length,0);
+ assert.equal(f.api.status().bootstrap.products.complete,1);
+ assert.equal(f.api.status().bootstrap.issues[0].error,'invalid-product-receipt');
+});
 test('full Sesum catalogue crawl is durable, source-ID deduplicated, unfiltered and callbacks replay without refetch',async t=>{
  let fail=true;const f=collectionFixture(t,{receiveSesum:async input=>{if(fail){fail=false;throw Error('Synthetic local write failure');}f.seen.push(input);}});assert.equal(f.api.work().enabled,false);f.api.start();let work=f.api.work(),job=work.jobs[0];
  await f.api.receive({runId:work.runId,jobId:job.id,status:'ok',fetchedAt:at,result:{ok:true,kind:'catalogue',sourceUrl:job.url,categoryUrls:[],productUrls:['https://www.sesum.no/produkt/1-first','https://www.sesum.no/produkt/1-other-slug'],nextUrls:[],endReached:true,filtersVerified:true,total:1}});

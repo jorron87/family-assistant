@@ -88,7 +88,7 @@ function familySnapshot(input){
   return families.sort((a,b)=>a.familyId.localeCompare(b.familyId));
 }
 
-export function productResult(result,job,chains,now){
+export function productResult(result,job,chains,now,{isolateFuturePrices=false}={}){
   if(!result||result.kind!=='product'||result.ok!==true||sesumUrl(result.sourceUrl,'product')!==job.url)throw Error('Sesum-varekvitteringen passer ikke jobben.');
   const p=result.product;
   if(!p||!['string','number'].includes(typeof p.id)||!/^[1-9]\d*$/.test(String(p.id))||!Number.isSafeInteger(Number(p.id))||String(p.id)!==new URL(job.url).pathname.match(/^\/produkt\/(\d+)/)?.[1]||!text(p.name,1000)||!Array.isArray(result.prices)||result.prices.length>100)throw Error('Ufullstendig Sesum-varekvittering.');
@@ -125,10 +125,16 @@ export function productResult(result,job,chains,now){
     const code=chainCode(price.storeCode);
     if(!chains.includes(code))continue;
     if(price.price!==null&&(!Number.isFinite(price.price)||price.price<=0||price.price>1e9))throw Error('Ugyldig Sesum-pakkepris.');
+    if(isolateFuturePrices&&iso(price.observedAt)&&Date.parse(price.observedAt)>now.getTime()){
+      // Keep the rejected row out of both usable quotes and candidate prices.
+      (product.rejectedPrices??=[]).push(safePrice(price,'future_price_receipt'));
+      continue;
+    }
     if(price.observedAt!==null&&price.observedAt!==undefined&&(!iso(price.observedAt)||Date.parse(price.observedAt)>now.getTime()))throw Error('Ugyldig faktisk Sesum-prisdato.');
     if(!price.observedAt||!text(price.source,100)){priceCandidates.push(safePrice(price,'missing_price_provenance'));continue;}
     prices.push(safePrice(price));
   }
+  if(product.rejectedPrices&&!prices.length)throw Error('Ugyldig faktisk Sesum-prisdato.');
   return {...product,prices,priceCandidates,relatedProducts,ownReceiptSummary:receiptSummary};
 }
 
