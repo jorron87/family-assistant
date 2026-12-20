@@ -8,6 +8,26 @@ import {loadKey,encrypt,decrypt} from './crypto.mjs';
 import {shoppingDay} from './shopping.mjs';
 
 const endpoint=new URL('https://oda.com/mcp');
+// Keep the native response intact. Older clients use camelCase while the
+// live search tool can return snake_case, including nested availability.
+function searchFields(data){
+  const alias=(row,key,native)=>{
+    if(!row||!Object.hasOwn(row,native))return;
+    if(Object.hasOwn(row,key)&&row[key]!==row[native])throw Error('Motstridende felt i Oda-søket.');
+    row[key]=row[native];
+  };
+  const result=structuredClone(data);
+  for(const row of result.result??[]){
+    alias(row,'hasMore','has_more');
+    for(const product of row.products??[]){
+      alias(product,'unitPrice','unit_price');
+      alias(product,'unitName','unit_name');
+      alias(product,'thumbnailUrl','thumbnail_url');
+      alias(product.availability,'isAvailable','is_available');
+    }
+  }
+  return result;
+}
 const unwrap=response=>{
   if(response.isError)throw Error('Oda avviste forespørselen.');
   const data=response.structuredContent??JSON.parse(response.content?.find(x=>x.type==='text')?.text??'null');
@@ -47,7 +67,11 @@ export function createOda({dataDir,shopping,redirectUrl,now=()=>new Date(),makeC
     try{await candidate.connect(transport);client=candidate;lastError=null;return client;}
     catch(error){await candidate.close().catch(()=>{});if(error instanceof UnauthorizedError&&authorizationUrl)return null;lastError='Oda-tilkoblingen må kontrolleres i oppsettet.';throw Error(lastError);}
   }
-  async function call(name,args={}) {const c=await connect();if(!c)throw Error('Fullfør Oda-innloggingen i nettleseren.');return unwrap(await c.callTool({name,arguments:args},undefined,{timeout:30000}));}
+  async function call(name,args={}) {
+    const c=await connect();if(!c)throw Error('Fullfør Oda-innloggingen i nettleseren.');
+    const data=unwrap(await c.callTool({name,arguments:args},undefined,{timeout:30000}));
+    return name==='product_search'?searchFields(data):data;
+  }
   async function authorize() {return exclusive(async()=>{
     await close();authorizationUrl=null;read().pending={state:randomBytes(32).toString('base64url'),expiresAt:Date.now()+10*60000};persist();
     try{await connect();return {connected:!!client,url:authorizationUrl};}catch{delete auth.pending;persist();throw Error('Kunne ikke starte Oda-tilkoblingen. Kontroller at Oda støtter registrering av denne klienten.');}

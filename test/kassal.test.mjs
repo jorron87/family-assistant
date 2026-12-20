@@ -12,6 +12,9 @@ test('Kassal price freshness uses the price receipt, never product updated_at',(
  const [fresh]=kassalQuotes({data:{ean:'12345678',products:[{...item,current_price:{price:40,date:'2026-11-08T10:00:00Z'}}]}},now);
  assert.equal(fresh.fresh,true);assert.equal(fresh.price,40);assert.equal(fresh.ean,'12345678');assert.deepEqual(fresh.pack,{amount:.5,unit:'kg'});assert.equal(fresh.scope,'chain');assert.equal(fresh.localAvailabilityVerified,false);
  assert.equal(kassalQuotes({data:[{...item,price_history:[]}]},now)[0].fresh,false);
+ const history=[{price:39,date:now.toISOString()},...item.price_history];
+ assert.equal(kassalQuotes({data:[{...item,price_history:history}]},now)[0].fresh,false);
+ assert.equal(kassalQuotes({data:[{...item,price_history:history,current_price:19}]},now)[0].lastChecked,null);
 });
 
 test('Kassal credentials remain encrypted, fixed-origin requests do not follow redirects, and errors hide secrets',async()=>{

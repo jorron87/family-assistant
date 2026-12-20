@@ -339,6 +339,28 @@ test('a recovered denial no longer slows later reads',async t=>{
  await again.receive({runId:work.runId,jobId:first.id,status:'ok',fetchedAt:time.toISOString(),result:{ok:true,kind:'product',sourceUrl:first.url,product:{...sesum(),sourceUrl:first.url},prices:sesum().prices}});
  assert.equal(createAssortmentCollection(f.settings).work({peek:true}).limits.minSpacingMs,3000,'a successful read of the same page ends the slowdown');
 });
+test('exhausted product network errors stay blocked without freezing daily updates of other selected shelves',async t=>{
+ let time=new Date(at);
+ const f=collectionFixture(t,{now:()=>time,config:{...config,familySource:'sesum',reviewedPriceRefreshEnabled:true}});
+ f.api.bootstrap({leafSelection:true,categoryUrls:['https://www.sesum.no/kategori/12']});
+ const listings=f.api.work();
+ for(const job of listings.jobs)await f.api.receive({runId:listings.runId,jobId:job.id,status:'ok',fetchedAt:time.toISOString(),
+   result:{ok:true,kind:'catalogue',sourceUrl:job.url,categoryUrls:[],productUrls:['https://www.sesum.no/produkt/1-p'],nextUrls:[],endReached:true,filtersVerified:true,total:1,categories:[{id:'12',name:'A',parentId:null}]}});
+ for(let i=0;i<3;i++){
+   const work=f.api.work();
+   await f.api.receive({runId:work.runId,jobId:work.jobs[0].id,status:'error',fetchedAt:time.toISOString(),error:{code:'network_error'}});
+   time=new Date(+time+31*60000);
+ }
+ const previous=f.api.status().bootstrap;
+ f.api.refreshSelected(()=>['12']);assert.equal(f.api.work({peek:true}).jobs.length,0);
+ time=new Date(+time+86400000);f.api.pause();f.api.refreshSelected(()=>['12']);
+ assert.equal(f.api.status().bootstrap.startedAt,previous.startedAt);
+ f.api.resume();f.api.refreshSelected(()=>['12']);
+ const reloaded=createAssortmentCollection(f.settings),next=reloaded.status().bootstrap;
+ assert.equal(next.carriedNetworkGaps,1);assert.deepEqual(next.issues,previous.issues);
+ assert.deepEqual(reloaded.work({peek:true}).jobs.map(j=>j.kind),['catalogue','catalogue']);
+ assert.equal(next.status,'collecting');assert.equal(next.remaining,3);
+});
 test('the selected shelves are read again a day after the previous sweep started, even after a count gap',async t=>{
  let time=new Date(at);const f=collectionFixture(t,{now:()=>time,config:{...config,familySource:'sesum',reviewedPriceRefreshEnabled:true},receiveCategories:async()=>{}});
  f.api.bootstrap({leafSelection:true,categoryUrls:['https://www.sesum.no/kategori/12']});

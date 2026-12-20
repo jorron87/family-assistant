@@ -10,7 +10,9 @@ export function kassalQuotes(data,now=new Date()) {
  const rows=Array.isArray(data?.data)?data.data:data?.data?.products??(data?.data?.id?[data.data]:[]);
  return rows.filter(p=>p.is_medicine!==true).map(p=>{
   const current=p.current_price,price=Number(typeof current==='object'?current?.price:current);
-  const lastChecked=(typeof current==='object'?current?.date:null)??p.price_history?.[0]?.date??null;
+  const lastChecked=(typeof current==='object'?current?.date:null)??(p.price_history??[])
+   .filter(h=>price>0&&Number(h?.price)===price&&Number.isFinite(Date.parse(h.date)))
+   .sort((a,b)=>Date.parse(b.date)-Date.parse(a.date))[0]?.date??null;
   const age=now.getTime()-Date.parse(lastChecked),weight=Number(p.weight),unit=String(p.weight_unit??'').toLowerCase();
   const pack=weight>0&&Number.isFinite(weight)&&['kg','g','l','ml','piece','stk'].includes(unit)?{amount:weight*(['g','ml'].includes(unit)?.001:1),unit:['g','kg'].includes(unit)?'kg':['ml','l'].includes(unit)?'l':'stk'}:null;
   return {id:p.id,name:p.name,ean:p.ean??data?.data?.ean??null,store:p.store?.code??null,storeName:p.store?.name??null,url:p.url,price:Number.isFinite(price)&&price>0?price:null,pack,lastChecked,fresh:Number.isFinite(age)&&age>=-60000&&age<=CURRENT_PRICE_MS,scope:'chain',localAvailabilityVerified:false};

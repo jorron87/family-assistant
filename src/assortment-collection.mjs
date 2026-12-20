@@ -275,6 +275,25 @@ export function createAssortmentCollection({dataDir,config={},kassal,receiveSesu
   // A category the household just started following is read at once: added to
   // a running sweep, or read alone without moving the daily full sweep.
   const wanted=unique(getCategoryIds().map(String)).filter(id=>/^[1-9]\d{0,9}$/.test(id)),covered=coveredCategories(selection),missing=wanted.filter(id=>!covered.includes(id)).slice(0,20);
+  // Three failed reads exhaust a product's budget. If only such network
+  // failures remain, the selection can never finish. Roll its selected
+  // listings forward without resetting the blocked jobs or declaring success.
+  const at=clock();
+  if(selection.status==='collecting'&&!busy&&!paused()&&state.validationRemaining==null&&
+     wanted.length&&wanted.length<=100&&!(Date.parse(state.sesum.pauseUntil)>at)&&
+     at>=Date.parse(selection.fullStartedAt??selection.startedAt)+86400000){
+   const jobs=selection.jobIds.map(id=>state.sesum.jobs[id]),remaining=jobs.filter(j=>!terminal(j));
+   if(remaining.length&&remaining.every(j=>j.kind==='product'&&j.status==='blocked'&&j.error==='network_error'&&
+      j.attempts>=3&&Date.parse(j.retryAt)<=at&&Date.parse(j.lastFailure?.observedAt)+3600000<=at)&&
+      !jobs.some(j=>j.pending||j.pendingMemberships||j.pendingCategories||j.pendingUnavailable||Date.parse(j.deliveredUntil)>at)){
+    const listings=[add('catalogue','https://www.sesum.no/kategori'),...wanted.map(id=>add('catalogue','https://www.sesum.no/kategori/'+id))];
+    for(const job of listings)reset(job,'daily-selected-refresh-with-network-gaps');
+    const startedAt=new Date(at).toISOString();
+    Object.assign(selection,{startedAt,fullStartedAt:startedAt,categoryIds:wanted,jobIds:[...listings,...remaining].map(j=>j.id),
+      countMismatches:[],reconciliationRounds:{},carriedNetworkGaps:remaining.length});
+    save(...listings);return;
+   }
+  }
   if(missing.length&&selection.status==='collecting'){
    const jobs=missing.map(id=>add('catalogue','https://www.sesum.no/kategori/'+id));
    for(const job of jobs)if(job.status!=='pending')reset(job,'newly-selected-category');

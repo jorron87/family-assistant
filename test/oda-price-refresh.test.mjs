@@ -82,6 +82,18 @@ test('MCP prices require exact identity, reviewed package arithmetic, matching u
  assert.equal(checkedOdaPrice(expected,product()).ok,true);
  for(const patch of [{id:999},{url:'https://oda.com/no/products/999-wrong/'},{url:'https://other.example.test/products/701-oil/'},{price:'NaN'},{unitName:'kilogram'},{unitPrice:'14.50'},{availability:null}])assert.equal(checkedOdaPrice(expected,{...product(),...patch}).ok,false,JSON.stringify(patch));
 });
+test('Oda native search pages retain prices, availability and paging without guessing conflicting aliases',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'oda-search-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const p={id:1,unit_price:'5.00',unit_name:'liter',availability:{is_available:false}};
+ const row={query:'oil',has_more:true,products:[p]};
+ const client={connect:async()=>{},close:async()=>{},callTool:async()=>({structuredContent:{result:[row]}})};
+ const oda=createOda({dataDir:dir,redirectUrl:'http://127.0.0.1:1/callback',makeClient:()=>client,makeTransport:()=>({})});
+ await oda.authorize();t.after(()=>oda.close());
+ const {result:[page]}=await oda.readCatalog({queries:['oil']});
+ assert.equal(page.hasMore,true);assert.equal(page.products[0].unitPrice,'5.00');assert.equal(page.products[0].unitName,'liter');
+ assert.equal(page.products[0].availability.isAvailable,false);assert.equal(p.unitPrice,undefined);
+ row.hasMore=false;await assert.rejects(oda.readCatalog({queries:['oil']}),/Motstridende/);
+});
 test('Oda MCP refresh paginates actual searches, targets known IDs only and never calls cart tools',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'oda-price-refresh-'));t.after(()=>{assert.ok(resolve(dir).startsWith(resolve(tmpdir(),'oda-price-refresh-')));rmSync(dir,{recursive:true,force:true});});
  const {shop}=fixture(),calls=[],client={connect:async()=>{},close:async()=>{},callTool:async({name,arguments:args})=>{
