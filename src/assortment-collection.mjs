@@ -142,7 +142,7 @@ export function createAssortmentCollection({dataDir,config={},kassal,receiveSesu
   }
   return ready.sort((a,b)=>a.attempts-b.attempts||(ranks.get(a.id)??Infinity)-(ranks.get(b.id)??Infinity));
  }
- function work({peek=false}={}){
+ function work({peek=false,priorityProducts=[]}={}){
   load();if(paused())return {enabled:false,jobs:[],reason:'assortment-collection-paused'};
   reconcileListings();if(dirtyJobs.size)save();
   const at=clock(),jobs=Object.values(state.sesum.jobs),changed=[];
@@ -159,7 +159,17 @@ export function createAssortmentCollection({dataDir,config={},kassal,receiveSesu
   let selected;
   if(state.bootstrap?.leafSelection){
    const front=Math.min(listings.length,Math.max(Math.ceil(budget/2),budget-products.length));
-   selected=[...listings.slice(0,front),...leafProducts(products).slice(0,budget-front)];
+   const ordered=leafProducts(products);
+   if(priorityProducts.length){
+    // Reorder only work already due in this selection. The last listing
+    // locates a shelf, but only a new listing admits products for this sweep.
+    const rank=new Map(priorityProducts.map((id,i)=>[hash('product'+id),i]));
+    const priority=j=>j.kind==='product'?rank.get(j.id)??Infinity:
+      (j.productJobIds??[]).reduce((min,id)=>Math.min(min,rank.get(id)??Infinity),Infinity);
+    const compare=(a,b)=>a.attempts-b.attempts||priority(a)-priority(b);
+    listings.sort(compare);ordered.sort(compare);
+   }
+   selected=[...listings.slice(0,front),...ordered.slice(0,budget-front)];
   }else selected=(bootstrapKeys?[...listings,...products]:[...listings.slice(0,2),...products.slice(0,2)]).slice(0,budget);
   if(!peek&&selected.length){for(const j of selected)j.deliveredUntil=new Date(at+180000).toISOString();save(...selected);}
   return {enabled:true,runId:state.runId,jobs:selected.map(({id,kind,url})=>({id,kind,url,familyIds:[],publicCatalogue:true})),limits:{minSpacingMs:sourceSpacing(),cycleCalls:bootstrapKeys?8:4}};

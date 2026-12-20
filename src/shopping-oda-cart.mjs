@@ -44,5 +44,12 @@ export function createOdaCart({oda,shopping,now=Date.now}) {
    return shopping.list({action:'cartError',id:entry.id,message:/pågår/.test(error.message)?'Oda er opptatt. Varen er bevart på listen; sjekk kurven før du legger den til.':'Kunne ikke bekrefte at varen kom i kurven. Sjekk kurven.'});
   }
  }
- return {read,change,swap,list};
+ // In-memory scheduling hint only. No extra cart requests or source jobs.
+ function shelfPriority(){
+  if(!cached||now()-cached.at>30*60000)return [];
+  const candidates=cached.data.lines.flatMap(l=>l.alternatives??[]);
+  return [...new Set(candidates.sort((a,b)=>Number(b.reviewed)-Number(a.reviewed)||b.saving-a.saving)
+    .map(o=>o.sourceUrl?.match(/^https:\/\/www\.sesum\.no\/produkt\/(\d+)(?:-|$)/)?.[1]).filter(Boolean))].slice(0,100);
+ }
+ return {read,change,swap,list,shelfPriority};
 }

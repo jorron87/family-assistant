@@ -327,6 +327,8 @@ test('selected category batches give different shelves early reads while retaini
   const id=new URL(j.url).pathname.split('/')[2],ids=id==='12'?[1,2,3,4,5,6,7,8,9,10]:id==='13'?[11,12,13]:[];
   await f.api.receive({runId:w.runId,jobId:j.id,status:'ok',fetchedAt:at,result:{ok:true,kind:'catalogue',sourceUrl:j.url,categoryUrls:[],productUrls:ids.map(i=>'https://www.sesum.no/produkt/'+i+'-p'),nextUrls:[],endReached:true,filtersVerified:true,total:id?ids.length:2,categories:[{id:'12',name:'A',parentId:null},{id:'13',name:'B',parentId:null}]}});
  }
+ const priority=f.api.work({peek:true,priorityProducts:['10','9999']});
+ assert.ok(priority.jobs[0].url.endsWith('/10-p'));assert.ok(!priority.jobs.some(j=>j.url.includes('/9999-')));
  const next=f.api.work();assert.equal(next.jobs.length,8);assert.ok(next.jobs.slice(0,2).some(j=>j.url.includes('/11-p')));assert.equal(f.api.status().bootstrap.products.jobs,13);
 });
 test('a recovered denial no longer slows later reads',async t=>{

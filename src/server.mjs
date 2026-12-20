@@ -160,7 +160,7 @@ async function handle(req, res) {
       if(method==='POST'&&!String(req.headers['content-type']??'').toLowerCase().startsWith('application/json'))return send(res,403,{error:'Sesum krever JSON.'});
       if(path==='/api/shopping/sesum/work'&&method==='GET'){
         const peek=new URL(req.url,`http://${host}`).searchParams.get('peek')==='1';
-        if(assortmentConfig.enabled){if(assortmentConfig.familySource==='sesum'&&!peek&&!supportsSesumCatalogue(req.headers['x-family-collector-version'])&&req.headers['x-family-request']!=='1')return send(res,200,{enabled:false,jobs:[],reason:'collector-update-required',minimumVersion:'1.9.1'});return send(res,200,assortmentCollection.work({peek}));}
+        if(assortmentConfig.enabled){if(assortmentConfig.familySource==='sesum'&&!peek&&!supportsSesumCatalogue(req.headers['x-family-collector-version'])&&req.headers['x-family-request']!=='1')return send(res,200,{enabled:false,jobs:[],reason:'collector-update-required',minimumVersion:'1.9.1'});return send(res,200,assortmentCollection.work({peek,priorityProducts:odaCart.shelfPriority()}));}
         if(!peek)await sesum.replayPending();
         return send(res,200,sesum.work({peek}));
       }
