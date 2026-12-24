@@ -90,3 +90,50 @@ test('invalid source input cannot partially mark existing duplicates as merged',
   assert.throws(()=>seeded.upsertActivity({...input,checkedAt:'2099-01-01T00:00:00Z'}),/fremtiden/);
   assert.deepEqual(seeded.snapshot(),before);
 });
+
+const libraryPage = 'https://library.example.org/events';
+const libraryDetail = libraryPage + '#/events/12345678-1234-4abc-9123-123456789abc';
+const libraryActivity = {...input,sourceUrl:libraryDetail,sourceId:'library',location:'Maker space'};
+
+test('a library detail link identifies one occurrence and keeps its public fragment', t => {
+  const {dir,store} = fixture(t);
+  const first = store.upsertActivity({...libraryActivity, sourceUrl:libraryDetail.replace('#','?tracking=1#')});
+  assert.equal(first.sourceUrl,libraryDetail);
+  const restored = createStore(dir);
+  const same = restored.upsertActivity({...libraryActivity,canonicalKey:'renamed',title:'Paper workshop'});
+  assert.equal(same.id,first.id);
+  const generic = restored.upsertActivity({...libraryActivity,sourceUrl:libraryPage});
+  assert.equal(generic.sourceUrl,libraryDetail);
+  const next = restored.upsertActivity({...libraryActivity,canonicalKey:'next-workshop',
+    start:'2030-10-20T17:00:00+02:00',end:'2030-10-20T19:00:00+02:00'});
+  assert.notEqual(next.id,first.id);
+  const other = restored.upsertActivity({...libraryActivity,canonicalKey:'other-library',
+    sourceUrl:libraryDetail.replace('library.example.org','other.example.org')});
+  assert.notEqual(other.id,first.id);
+  const otherFragment = restored.upsertActivity({...libraryActivity,canonicalKey:'other-fragment',sourceUrl:libraryPage+'#notes'});
+  assert.equal(otherFragment.sourceUrl,libraryPage);
+});
+
+test('a verified legacy library duplicate keeps the original key, family choice and prior record', t => {
+  const {dir,store} = fixture(t);
+  const first = store.upsertActivity({...libraryActivity,sourceUrl:libraryPage});
+  const duplicate = store.upsertActivity({...libraryActivity,sourceUrl:libraryPage,canonicalKey:'duplicate'});
+  store.activityReaction(duplicate.id,{action:'hidden'});
+  const before = store.snapshot().activities[duplicate.id];
+  const payload = {...libraryActivity,duplicateActivity:{id:duplicate.id,expectedUpdatedAt:duplicate.updatedAt,
+    evidence:'Both saved reviews identify the same library event and start instant.'}};
+  assert.throws(() => store.upsertActivity({...payload, location:'Different branch'}), /dokumentert samme/);
+  assert.throws(() => store.upsertActivity({...payload,duplicateActivity:{...payload.duplicateActivity,
+    expectedUpdatedAt:'2020-01-01T00:00:00Z'}}), /gjeldende oppføring/);
+  assert.deepEqual(store.snapshot().activities[duplicate.id], before);
+  const result = store.upsertActivity(payload);
+  assert.equal(result.id,first.id);
+  assert.equal(result.reaction,'hidden');
+  assert.deepEqual(result.canonicalAliases,['duplicate']);
+  assert.equal(store.upsertActivity(payload).id,first.id);
+  const actual = createStore(dir).snapshot().activities[duplicate.id];
+  const {mergedInto,mergedAt,mergeEvidence,...history} = actual;
+  assert.equal(mergedInto,first.id);
+  assert.ok(mergedAt && mergeEvidence);
+  assert.deepEqual(history,before);
+});

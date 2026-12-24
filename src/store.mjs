@@ -1463,30 +1463,56 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
     }
     return activity;
   }
+  function libraryEventId(url) {
+    if (!/^\/events\/?$/.test(url.pathname)) return null;
+    return url.hash.match(/^#\/events\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/i)?.[1].toLowerCase() ?? null;
+  }
+
   function nativeActivityKey(input) {
-    // A title is not identity. Match only a native Facebook event and the same
-    // start instant; recurring occurrences with different dates stay separate.
+    const start = Date.parse(input.start);
+    if (!Number.isFinite(start)) return null;
     let event=null;
     try {
       const url=new URL(input.sourceUrl);
+      const libraryId = libraryEventId(url);
+      if (libraryId) return `library:${url.origin}:${libraryId}:${start}`;
       event=/^(?:www\.|m\.)?facebook\.com$/.test(url.hostname) && url.pathname.match(/^\/events\/(\d+)\/?$/)?.[1] || null;
     } catch { /* An explicit native key can still identify a cross-post. */ }
     event ??= [input.canonicalKey,...(Array.isArray(input.canonicalAliases)?input.canonicalAliases:[])]
       .map(key=>String(key??'').match(/^facebook:event:(\d{6,30})(?::|$)/)?.[1]).find(Boolean)??null;
-    return event && Number.isFinite(Date.parse(input.start)) ? `${event}:${Date.parse(input.start)}` : null;
+    return event ? `${event}:${start}` : null;
   }
   function upsertActivity(input) {
     assertDisplayText(input);
     if (!words(input.canonicalKey,300) || !words(input.title,300) || !words(input.reason,1000) || !words(input.evidence,6000)) throw new Error("Aktivitet krever canonicalKey, title, reason og kildebelegg i evidence.");
     const start=validDate(input.start,"start"), end=validDate(input.end,"end");
     if (Date.parse(end)<=Date.parse(start)) throw new Error("Aktivitet må ha slutt etter start.");
-    const sourceUrl=cleanUrl(input.sourceUrl);
-    if (!sourceUrl || !words(input.sourceId,100)) throw new Error("Aktivitet krever sourceId og sourceUrl.");
+    const cleanSource=cleanUrl(input.sourceUrl);
+    if (!cleanSource || !words(input.sourceId,100)) throw new Error("Aktivitet krever sourceId og sourceUrl.");
+    const libraryId = libraryEventId(new URL(input.sourceUrl));
+    const sourceUrl = libraryId ? `${cleanSource}#/events/${libraryId}` : cleanSource;
     const members=uniq(input.members ?? []);
     if (!members.length || members.some(id=>!state.profile.members.some(m=>m.id===id))) throw new Error("Velg kjente familiemedlemmer.");
-    const incomingKey=words(input.canonicalKey,300), nativeKey=nativeActivityKey(input);
+    const incomingKey=words(input.canonicalKey,300), nativeKey=nativeActivityKey({...input,sourceUrl});
     const matches=Object.values(state.activities).filter(item=>!item.mergedInto && (item.canonicalKey===incomingKey || item.canonicalAliases?.includes(incomingKey) || (nativeKey && nativeActivityKey(item)===nativeKey)));
     const direct=resolveActivity(hash(incomingKey).slice(0,24));
+    const legacy = input.duplicateActivity;
+    if (legacy !== undefined) {
+      const duplicate = state.activities[legacy?.id];
+      const mergeEvidence = words(legacy?.evidence, 1000);
+      if (!libraryId || !direct || !duplicate || duplicate.id === direct.id ||
+          duplicate.updatedAt !== legacy.expectedUpdatedAt || mergeEvidence.length < 24 ||
+          [direct, duplicate].some(item => {
+            const existingKey = nativeActivityKey(item);
+            return cleanUrl(item.sourceUrl) !== cleanSource || item.sourceId !== input.sourceId ||
+              normalizeTitle(item.title) !== normalizeTitle(input.title) || Date.parse(item.start) !== Date.parse(start) ||
+              Date.parse(item.end) !== Date.parse(end) || normalizeTitle(item.location) !== normalizeTitle(input.location) ||
+              (existingKey && existingKey !== nativeKey);
+          }) || (duplicate.mergedInto && resolveActivity(duplicate.id)?.id !== direct.id)) {
+        throw new Error('Dubletten krever gjeldende oppføring og dokumentert samme bibliotekforekomst.');
+      }
+      if (!duplicate.mergedInto && !matches.some(item => item.id === duplicate.id)) matches.push(duplicate);
+    }
     const previous=matches.find(item=>item.plan) ?? direct ?? matches.sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)) || a.id.localeCompare(b.id))[0];
     const duplicates=matches.filter(item=>item.id!==previous?.id);
     const reactions=uniq(matches.map(item=>item.reaction));
@@ -1497,7 +1523,10 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
     const pitch=input.pitch === undefined
       ? previous?.title===words(input.title,300) && previous?.summary===summary ? previous?.pitch ?? '' : ''
       : words(input.pitch,300);
-    const activity={id,canonicalKey:previous?.canonicalKey ?? incomingKey,title:words(input.title,300),start,end,sourceId:words(input.sourceId,100),sourceUrl,members,
+    const previousLibraryUrl = previous && nativeActivityKey(previous)?.startsWith('library:') &&
+      cleanUrl(previous.sourceUrl) === cleanSource ? previous.sourceUrl : null;
+    const activity={id,canonicalKey:previous?.canonicalKey ?? incomingKey,title:words(input.title,300),start,end,sourceId:words(input.sourceId,100),
+      sourceUrl:libraryId ? sourceUrl : previousLibraryUrl ?? sourceUrl,members,
       summary,pitch,reason:words(input.reason,1000),evidence:words(input.evidence,6000),location:words(input.location,500),
       category:words(input.category,100),organizer:words(input.organizer,300),audience:words(input.audience,500),price:words(input.price,500)||"Pris ikke avklart",free:input.free===true,
       registration:words(input.registration,1000)||"Påmelding og ledige plasser ikke avklart",practical:words(input.practical,1000),
@@ -1506,7 +1535,8 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
       reaction:reactions[0]??previous?.reaction??null,plan:matches.find(item=>item.plan)?.plan??previous?.plan??null,
       canonicalAliases:uniq([...(previous?.canonicalAliases??[]),incomingKey,...duplicates.flatMap(item=>[item.canonicalKey,...(item.canonicalAliases??[])])]).filter(value=>value!==(previous?.canonicalKey??incomingKey))};
     if (Date.parse(activity.checkedAt)>Date.now()+60000) throw new Error("checkedAt kan ikke være i fremtiden.");
-    for(const item of duplicates) state.activities[item.id]={...item,mergedInto:id,mergedAt:now()};
+    for(const item of duplicates) state.activities[item.id]={...item,mergedInto:id,mergedAt:now(),
+      ...(item.id===legacy?.id ? {mergeEvidence:words(legacy.evidence,1000)} : {})};
     state.activities[id]=activity; save(); return activity;
   }
   function activityReaction(id,input) {
