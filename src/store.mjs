@@ -1164,8 +1164,10 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
       // Previously a failed /groups call was reported, but this later successful
       // discovery had no receipt, leaving a permanent, false partial surface.
       // This closes only inventory discovery, never unread posts or originals.
-      if(input.source==='spond' && ['polls','payments'].includes(input.section) && input.complete===true &&
-          Array.isArray(input.groupIds) && input.groupIds.every(id=>typeof id==='string' && /^[A-Za-z0-9_-]{1,120}$/.test(id))) {
+      const completeSpondInventory = input.source==='spond' && !input.groupId &&
+        ['polls','payments'].includes(input.section) && input.complete===true &&
+        Array.isArray(input.groupIds) && input.groupIds.every(id=>typeof id==='string' && /^[A-Za-z0-9_-]{1,120}$/.test(id));
+      if (completeSpondInventory) {
         const discoveryKey='spond:discovery:all:',prior=collector.supplemental[discoveryKey];
         collector.supplemental[discoveryKey]={at,health:'ok',complete:true,count:input.groupIds.length,groupIds:uniq(input.groupIds),
           ...(prior?.health==='error'?{recoveredFrom:{at:prior.at,detail:prior.detail}}:prior?.recoveredFrom?{recoveredFrom:prior.recoveredFrom}:{})};
@@ -1221,6 +1223,18 @@ export function createStore(dataDir = DATA_DIR,{libraryPrices,sesumCollectionSta
         }
         return result;
       });
+      // The error was on the combined request. A successful combined list
+      // partitions into group surfaces and would otherwise leave that error behind.
+      if (completeSpondInventory) {
+        const surface = `group-all:${input.section}`;
+        const failed = state.surfaces[`spond:${surface}`];
+        if (failed?.collectorFailure && !Object.entries(collector.supplemental).some(([id, status]) =>
+          id.startsWith(`spond:${input.section}:all:`) && !status.resolvedAt && status.health !== 'ok')) {
+          collector.supplemental[key].recoveredFrom = {at:failed.checkedAt, detail:failed.blocker};
+          updateSurface({source:'spond',surface,health:'ok',complete:true,seenCount:input.items.length,
+            scanFrom:at,scanTo:at,details:'Komplett samlet API-liste mottatt etter samlerfeil. Gruppene og eventuelle nye kort vurderes separat.'});
+        }
+      }
       if (input.source === 'vigilo') finalizeVigiloSource();
       save();return {ok:true,results};
     }

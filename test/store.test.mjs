@@ -131,6 +131,29 @@ test('Spond successful group discovery clears only its stale discovery failure',
   assert.equal(createStore(dir).collectorStatus().supplemental['spond:discovery:all:'].health,'ok','receipt survives restart');
 }));
 
+test('complete Spond payment inventory clears its combined timeout and keeps group review and errors', () => fixture(dir => {
+  const store = createStore(dir);
+  const aggregate = 'spond:group-all:payments';
+  const groups = ['group-a', 'group-b'];
+  const payment = {id:'payment-one',groupId:groups[0],title:'Season fee',createdAt:new Date().toISOString()};
+  const batch = {source:'spond',kind:'supplemental',section:'payments',items:[payment],groupIds:groups};
+  store.collectorIngest({source:'spond',kind:'supplemental-error',section:'payments',detail:'server_timeout'});
+  store.collectorIngest({source:'spond',kind:'supplemental-error',section:'payments',groupId:groups[1],detail:'HTTP 403'});
+  store.collectorIngest({...batch,complete:false});
+  store.collectorIngest({...batch,groupId:groups[0],complete:true});
+  assert.equal(store.snapshot().surfaces[aggregate].blocker,'server_timeout');
+  store.collectorIngest({...batch,complete:true});
+  const after = createStore(dir);
+  const surface = after.snapshot().surfaces[aggregate];
+  assert.equal(surface.health,'ok');
+  assert.equal(surface.blocker,null);
+  assert.equal(surface.seenCount,1);
+  assert.equal(after.collectorStatus().supplemental['spond:payments:all:'].recoveredFrom.detail,'server_timeout');
+  assert.equal(after.snapshot().surfaces['spond:group-group-b:payments'].blocker,'HTTP 403');
+  assert.equal(after.reviewQueue().items.filter(item => item.source === 'spond').length,1);
+  assert.equal(after.snapshot().sourceStatus.spond?.health,undefined);
+}));
+
 test('a current source failure is not hidden by one historical surface gap', () => fixture(dir => {
   const store=createStore(dir);
   const oldFrom=new Date(Date.now()-80*86400000).toISOString();
